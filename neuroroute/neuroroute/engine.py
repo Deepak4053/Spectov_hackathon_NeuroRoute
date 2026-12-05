@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .config import Settings, TierPolicy
 from .confidence import (
@@ -28,6 +28,7 @@ from .confidence import (
     parse_verdict,
     weakest_signal,
 )
+from .document_tools import answer_with_document_tool
 from .llm import LLMError, LLMResult
 from .prompts import DOCUMENT_ABSTAIN, generation_messages, revise_messages, verify_messages
 from .retrieval import Retriever
@@ -203,6 +204,25 @@ class NeuroRouteEngine:
         if document_only and not hits:
             _no_document_evidence(trace)
             return
+
+        if hits and plan.tier != "high-risk":
+            tool_started = time.perf_counter()
+            document_answer = answer_with_document_tool(query, hits)
+            if document_answer:
+                trace.answer = document_answer.cited_text
+                trace.steps.append(Step(
+                    "calculator", latency_s=time.perf_counter() - tool_started,
+                    note=document_answer.operation, output=trace.answer,
+                ))
+                trace.plan = replace(
+                    plan, policy=self.settings.policies["tool"], use_calculator=True,
+                    label="Retrieval + local calculation or policy check",
+                    planned_nodes=["input", "estimator", "retrieve", "calculator", "confidence", "output"],
+                ).to_dict()
+                trace.notes.append("Retrieved evidence supplied the inputs for a local calculation or policy check.")
+                trace.status, trace.stop_reason, trace.confidence = "answered", "document_tool", 0.98
+                trace.signals = {"tool": 1.0}
+                return
         context = "\n".join(h.chunk.text for h in hits)
 
         policy, budget = plan.policy, Budget(plan.policy, t0)

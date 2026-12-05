@@ -17,6 +17,7 @@ flowchart LR
     Estimator -->|Hard or high risk| Large[Large model]
     Retrieval --> Small
     Retrieval --> Large
+    Retrieval -->|Supported calculation or policy rule| Calculator
     Calculator --> Output([Result and execution trace])
     Small --> Confidence{Confidence check}
     Large --> Confidence
@@ -30,6 +31,8 @@ flowchart LR
 
 The estimator uses question length, reasoning and risk cues, and document relevance to select a tier. Each tier sets a confidence threshold, a verification policy, and budgets for model calls, estimated spend, and time. Confidence combines the signals available for that answer, such as retrieval coverage, grounding, hedging, model agreement, and the verifier verdict. It is a routing heuristic. When the system finishes below its threshold, it can flag an answer for review or abstain when the evidence is missing.
 
+After retrieval, NeuroRoute can calculate an overage charge, annual price, storage allowance, or service credit, or check a rate limit or refund window. The local tool uses the values in the retrieved passages and cites them in the answer. Unmatched or conflicting evidence follows the model route.
+
 ## Try the demo
 
 Open the Playground and select an example or upload a file under **Knowledge base**. Demo mode works without API credentials. Live provider settings are under **Model settings** in the sidebar.
@@ -38,6 +41,7 @@ Open the Playground and select an example or upload a file under **Knowledge bas
 | --- | --- |
 | Keep **Answer from** on **Auto** and ask *What is 18% of 7,500?* | The local calculator returns **1,350** with **0 model calls**. The fixed large-model pipeline made **1 model call** for the same question in a Demo-mode comparison. |
 | Choose **Sample documents** and ask *How long are Starter plan backups retained?* | The app returns **7 days** and cites the supporting passage. Expand **Sources used** to inspect it. |
+| Keep **Answer from** on **Auto** and select **Docs + math**. | The app reads the included API allowance and overage rate, then computes **₹15** locally with two citations and zero model calls. |
 | With **Sample documents** selected, ask *What was Aurora Cloud’s total revenue in 2025?* | The app abstains because the sample documents lack the answer. |
 
 To use your own files, upload TXT, Markdown, or text-based PDFs under **Knowledge base** and select **Uploaded documents**. This searches your uploads and adds numbered citations to answers, including page numbers for PDF excerpts. Run OCR on image-only scans before uploading.
@@ -61,6 +65,10 @@ On these three questions, NeuroRoute had **30% lower mean latency** and **37% lo
 
 These figures come from a single run on three selected questions from the 31-question test split. Estimated costs use token counts and the configured example prices per million input and output tokens ($0.10 and $0.40 for the small model, $0.50 and $3.00 for the large model and verifier).
 
+### Demo regression check
+
+After adding the local document tool, the same 31 Demo-mode questions scored **30/31** for NeuroRoute and **23/31** for the fixed baseline. All four previously missed document-reasoning cases passed with cited answers and zero model calls. This rerun includes the cases used to develop the new rules and shows that they behave as expected. The live comparison above measures actual provider requests on its stated three-question sample.
+
 ## Project structure
 
 | Path | Purpose |
@@ -69,6 +77,7 @@ These figures come from a single run on three selected questions from the 31-que
 | [`router.py`](neuroroute/neuroroute/router.py) | Complexity and risk estimator and route planning |
 | [`engine.py`](neuroroute/neuroroute/engine.py) and [`confidence.py`](neuroroute/neuroroute/confidence.py) | Execution, verification, scoring, escalation, and budgets |
 | [`retrieval.py`](neuroroute/neuroroute/retrieval.py) and [`tools.py`](neuroroute/neuroroute/tools.py) | Document extraction, BM25 search, and the local calculator |
+| [`document_tools.py`](neuroroute/neuroroute/document_tools.py) | Calculations and policy checks supported by retrieved passages |
 | [`llm.py`](neuroroute/neuroroute/llm.py) | Simulated and live model backends |
 | [`neuroroute/data/`](neuroroute/data/) and [`neuroroute/tests/`](neuroroute/tests/) | Sample documents, evaluation questions, and automated tests |
 

@@ -21,12 +21,13 @@ NeuroRoute builds a different computational pathway for every query: **Input →
 - Complexity and risk estimator; every routing decision is explained in plain language
 - Multi-signal confidence score (retrieval coverage, answer grounding, verifier verdict, hedging, model agreement, prior) with hard safety caps
 - Automatic escalation (small → large → revise with reviewer feedback) with per-tier budgets for calls, cost and time
+- Local calculations and policy checks on retrieved evidence, with citations and zero model calls when the inputs are clear
 - Mandatory verification for high-risk (medical/legal/financial) queries; abstention when documents lack the answer
 - Live route graph, execution trace, per-step latency/token/cost tracking
 - Built-in evaluation vs fixed pipelines on a 50-question set (dev/test split, confidence intervals, manual review, CSV/JSON export)
 
 ## Technical implementation
-The Python engine uses BM25 retrieval, a local calculator, and an OpenAI-compatible client for the Gemini API. The Streamlit interface supports typed questions and text extracted from TXT, Markdown, and PDFs. The project includes 71 automated tests, including live-backend tests against a local HTTP server.
+The Python engine uses BM25 retrieval, a local calculator, and an OpenAI-compatible client for the Gemini API. The Streamlit interface supports typed questions and text extracted from TXT, Markdown, and PDFs. The project includes 80 automated tests, including live-backend tests against a local HTTP server.
 
 ## Technology stack
 Python 3, Streamlit, pandas, OpenAI Python SDK (used as an HTTP client for the Gemini OpenAI-compatible endpoint), pypdf, pytest.
@@ -57,7 +58,7 @@ Rule-based router; lexical retrieval; confidence is a heuristic, not a calibrate
 4. (30 s) Run *High-risk*: show mandatory verification and the confidence signals.
 5. (20 s) Run *Not in docs*: show the system abstaining instead of guessing.
 6. (30 s) Evaluation tab: results versus the fixed pipeline, honestly including any weak spots.
-7. (10 s) Show the three-question live comparison and point to the 71 automated tests.
+7. (10 s) Show the three-question live comparison and point to the 80 automated tests.
 
 ## Before you click Submit
 - [ ] Track = AI; repo is public and the README renders

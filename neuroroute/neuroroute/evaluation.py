@@ -60,7 +60,7 @@ def grade(question: Question, answer: str) -> bool:
         return False
     if question.type == "abstain":
         return is_abstain(answer)
-    cleaned = _clean(answer)
+    cleaned = _clean(re.sub(r"\[\d+\]", "", answer))
     numbers = [float(n) for n in _NUM.findall(cleaned)]
     for ref in question.refs:
         if ref.startswith("re:"):

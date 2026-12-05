@@ -24,7 +24,7 @@ _NODES = {
     "input": ("Input", 62, 0, "#64748b"),
     "estimator": ("Estimator", 188, 0, "#64748b"),
     "retrieve": ("Retrieve", 322, 0, "#14b8a6"),
-    "calculator": ("Calculator", 322, 1, "#10b981"),
+    "calculator": ("Local tool", 462, 1, "#10b981"),
     "small": ("Small model", 462, 0, "#0ea5e9"),
     "large": ("Large model", 602, 0, "#6366f1"),
     "revise": ("Revise", 602, 1, "#6366f1"),
@@ -196,6 +196,7 @@ digraph G {
   Estimator -> Small [label="easy / moderate"];
   Estimator -> Large [label="hard / high-risk"];
   Retrieve -> Small; Retrieve -> Large;
+  Retrieve -> Calculator [label="supported calculation or rule"];
   Small -> Confidence; Large -> Confidence; Calculator -> Output;
   Confidence -> Output [label="confident"];
   Confidence -> Verifier [label="doubt / high-risk"];
