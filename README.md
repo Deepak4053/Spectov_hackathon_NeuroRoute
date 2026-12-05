@@ -1,17 +1,27 @@
 # NeuroRoute
 
-NeuroRoute is a Python and Streamlit app for adaptive AI inference. It estimates the difficulty and risk of each question, then chooses whether to search documents, use a calculator, call a model, or verify an answer. The app shows the route it took, why it stopped, how long it took, and the estimated cost. The Evaluation tab compares adaptive routing with fixed pipelines.
+**Adaptive AI inference with Python and Streamlit.** A calculation can go straight to a local calculator. A question about a PDF can look up the relevant passages. A difficult or high-risk question can use a stronger model and a verifier.
 
-Upload a TXT, Markdown, or text-based PDF in the sidebar to ask questions about it. NeuroRoute cites matching passages and tells you when it lacks enough evidence. Document Q&A works in Demo mode without an API key. Demo model metrics are simulated.
+## How it works
+
+**Estimate complexity and risk → plan a route → execute → check confidence → escalate or stop**
+
+The Playground shows what ran, the model calls, latency, estimated cost, and why the route stopped. Use **Compare with fixed pipeline** to run the same question through both approaches.
+
+## Try a document question
+
+Set **Answer from** to **Sample documents** and ask *How long are Starter plan backups retained?* NeuroRoute returns **7 days** with a source citation. You can also upload a TXT, Markdown, or text-based PDF and choose **Uploaded documents**. If it can’t find supporting evidence, it says so.
+
+Document Q&A works in Demo mode without an API key. Demo model metrics are simulated.
 
 ## Project structure
 
 | Path | Purpose |
 | --- | --- |
-| `neuroroute/app.py` | Streamlit playground, comparison, and evaluation |
-| `neuroroute/neuroroute/` | Routing, document retrieval, tools, confidence, and model execution |
-| `neuroroute/data/` | Sample documents and evaluation questions |
-| `neuroroute/tests/` | Automated tests for the engine and document Q&A |
+| [`neuroroute/app.py`](neuroroute/app.py) | Streamlit interface and route visualization |
+| [`neuroroute/neuroroute/`](neuroroute/neuroroute/) | Routing, document retrieval, model execution, and verification |
+| [`neuroroute/data/`](neuroroute/data/) | Sample documents and evaluation questions |
+| [`neuroroute/tests/`](neuroroute/tests/) | Inference and document Q&A tests |
 
 ## Clone and run
 
@@ -22,4 +32,4 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-Open [localhost:8501](http://localhost:8501). To use Gemini for live inference, copy `.env.example` to `.env`, add your key, and set the model names available to your account.
+To enable Gemini, copy `.env.example` to `.env` and set your API key and model names. With no key, the app starts in Demo mode. [Open the local app](http://localhost:8501)
