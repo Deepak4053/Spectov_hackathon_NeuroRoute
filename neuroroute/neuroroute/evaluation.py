@@ -93,7 +93,7 @@ def run_eval(
             continue
         for name, runner in systems.items():
             trace = runner(q.question)
-            correct = trace.status != "error" and grade(q, trace.answer)
+            correct = trace.status != "error" and trace.stop_reason != "review_required" and grade(q, trace.answer)
             row = {
                 "id": q.id,
                 "category": q.category,

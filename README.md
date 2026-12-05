@@ -35,7 +35,7 @@ After retrieval, NeuroRoute can calculate an overage charge, annual price, stora
 
 ## Try the demo
 
-Open the Playground and select an example or upload a file under **Knowledge base**. Demo mode works without API credentials. Live provider settings are under **Model settings** in the sidebar.
+Open the Playground and select an example or upload a file under **Documents**. Demo mode works without API credentials. For live model calls, paste a Gemini key into **API access** in the sidebar. It applies to the current session. **Preview route** shows the planned path without sending a model request.
 
 | In the Playground | What to look for |
 | --- | --- |
@@ -92,6 +92,6 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-With no key, the app starts in Demo mode. For live Gemini inference, copy [`.env.example`](neuroroute/.env.example) to `.env` and set `GEMINI_API_KEY` and the model names available to your account. Live document Q&A can send retrieved excerpts to the configured model provider. [Open the local app](http://localhost:8501)
+With no key, the app starts in Demo mode. To configure live Gemini inference for the server, copy [`.env.example`](neuroroute/.env.example) to `.env` and set `GEMINI_API_KEY` and the model names available to your account. Live document Q&A can send retrieved excerpts to the configured model provider. [Open the local app](http://localhost:8501)
 
 Run the automated suite from the app directory with `python -m pytest -q`.

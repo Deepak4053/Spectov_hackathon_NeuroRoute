@@ -4,19 +4,19 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from datetime import datetime
 from html import escape
 from importlib.util import find_spec
 
 import pandas as pd
 import streamlit as st
 
-from neuroroute.config import DEFAULT_POLICIES, DOCS_DIR, load_settings
+from neuroroute.config import DOCS_DIR, load_settings
 from neuroroute.confidence import WEIGHTS
 from neuroroute.engine import FixedPipeline, NeuroRouteEngine
 from neuroroute.evaluation import by_category, compare, load_questions, run_eval, save_results, summarize
 from neuroroute.llm import make_backend
 from neuroroute.retrieval import Retriever, read_document
+from neuroroute.router import preview_route
 from neuroroute.viz import ARCHITECTURE_DOT, confidence_gauge, route_svg, status_badge, tier_badge
 
 st.set_page_config(page_title="NeuroRoute", page_icon="🧭", layout="wide")
@@ -50,12 +50,10 @@ EXAMPLES = {
 ss = st.session_state
 ss.setdefault("query", EXAMPLES["⚡ Easy"])
 ss.setdefault("example_query", None)
-ss.setdefault("history", [])
 ss.setdefault("upload_cache", {})
 ss.setdefault("upload_widget_revision", 0)
 ss.setdefault("last_trace", None)
 ss.setdefault("eval", None)
-ss.setdefault("api_test", None)
 
 
 def clear_previous_answer() -> None:
@@ -64,10 +62,14 @@ def clear_previous_answer() -> None:
 
 def clear_example() -> None:
     ss.example_query = None
+    ss.example_picker = None
     clear_previous_answer()
 
 
-def select_example(question: str, scope_key: str) -> None:
+def select_example(scope_key: str) -> None:
+    if not ss.example_picker:
+        return
+    question = EXAMPLES[ss.example_picker]
     ss[scope_key] = "Auto"
     ss.query = question
     ss.example_query = question
@@ -128,9 +130,25 @@ def sample_library() -> Retriever:
 
 # ------------------------------------------------------------------ sidebar
 with st.sidebar:
-    st.markdown("## 🧭 NeuroRoute")
-    st.markdown("### Knowledge base")
-    st.caption("Upload a file to ask questions and see the passages that support each answer.")
+    st.markdown("### API access")
+    session_key = st.text_input(
+        "Gemini API key", type="password", key="session_gemini_key", autocomplete="off",
+        placeholder="Paste a key for live runs", on_change=clear_previous_answer,
+        help="Used only in this session. Live requests send the question and any retrieved passages to Gemini.",
+    ).strip()
+    settings = load_settings("auto" if session_key else None, session_key=session_key)
+    if settings.backend == "live" and (not settings.live_ready or find_spec("openai") is None):
+        st.warning("Live inference is unavailable. Running in Demo mode.")
+        settings = replace(settings, backend="demo")
+    if settings.backend == "live" and st.checkbox("Use simulated models", on_change=clear_previous_answer):
+        settings = replace(settings, backend="demo")
+    backend = make_backend(settings)
+    USD_INR_RATE = settings.usd_inr_rate
+    if backend.simulated:
+        st.caption("Demo mode · simulated model responses and timings.")
+    else:
+        st.caption("Live mode · using your Gemini key." if session_key else "Live mode · using server credentials.")
+    st.markdown("### Documents")
     uploads = st.file_uploader(
         "Add .txt / .md / .pdf", type=["txt", "md", "pdf"], accept_multiple_files=True,
         key=f"documents_{ss.upload_widget_revision}",
@@ -153,81 +171,6 @@ with st.sidebar:
         retriever = ss.upload_index
         if scope == "Auto":
             st.caption("Auto uses your uploads when a question needs document evidence. Built-in examples use the sample library.")
-    with st.expander("Indexed sources"):
-        st.dataframe(
-            pd.DataFrame([{"document": name, "chunks": count} for name, count in retriever.sources.items()]),
-            hide_index=True,
-        )
-    for name, text in documents.items():
-        with st.expander(f"Preview extracted text · {name}"):
-            st.caption(f"{len(text):,} characters extracted")
-            st.text(text[:1200] + ("…" if len(text) > 1200 else ""))
-
-    with st.expander("Model settings"):
-        choice = st.radio(
-            "Model backend", ["Auto", "Live (API key)", "Demo (simulated)"],
-            help="Auto uses live models when the server is configured and Demo mode otherwise.",
-            on_change=clear_previous_answer,
-        )
-        settings = load_settings({"Auto": None, "Live (API key)": "live", "Demo (simulated)": "demo"}[choice])
-        if settings.backend == "live" and not settings.live_ready:
-            st.warning("Live mode needs API credentials for each model role. Demo mode is active.")
-            settings = replace(settings, backend="demo")
-        if settings.backend == "live" and find_spec("openai") is None:
-            st.warning("Install the dependencies in requirements.txt to enable Live mode. Demo mode is active.")
-            settings = replace(settings, backend="demo")
-        backend = make_backend(settings)
-        USD_INR_RATE = settings.usd_inr_rate
-
-        st.dataframe(
-            pd.DataFrame([{"role": role, "configured model": spec.model} for role, spec in settings.models.items()]),
-            hide_index=True,
-        )
-        st.caption(f"Estimated costs use configurable model prices and an exchange rate of ₹{USD_INR_RATE:,.4f} per USD.")
-        if settings.backend == "live":
-            api_signature = tuple(
-                (role, spec.model, spec.base_url, hashlib.sha256(spec.api_key.encode()).hexdigest())
-                for role, spec in settings.models.items()
-            )
-            prior_test = ss.api_test if ss.api_test and ss.api_test.get("signature") == api_signature else None
-            if st.button("Test live API connection", help="Sends one short request per model role."):
-                results = {}
-                for role, spec in settings.models.items():
-                    try:
-                        res = backend.complete(
-                            spec, [{"role": "user", "content": "Reply with the single word: ok"}],
-                            purpose="ping", timeout=30, max_tokens=128,
-                        )
-                        results[role] = {"ok": True, "latency_s": res.latency_s}
-                    except Exception as exc:
-                        results[role] = {"ok": False, "error": str(exc)}
-                ss.api_test = {
-                    "signature": api_signature,
-                    "checked_at": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
-                    "results": results,
-                }
-                st.rerun()
-            if prior_test is None:
-                st.caption("Test the live connection to confirm that all configured models respond.")
-            elif all(result["ok"] for result in prior_test["results"].values()):
-                st.success(f"Live API verified at {prior_test['checked_at']}.")
-            else:
-                st.error(f"Live API test failed at {prior_test['checked_at']}.")
-            if prior_test:
-                for role, result in prior_test["results"].items():
-                    if result["ok"]:
-                        st.caption(f"{role}: connected · {result['latency_s']:.2f}s")
-                    else:
-                        st.caption(f"{role}: {result['error']}")
-
-    with st.expander("Routing policy (tune on the dev split)"):
-        policies = dict(settings.policies)
-        for tier in ("easy", "moderate", "hard", "high-risk"):
-            base = DEFAULT_POLICIES[tier]
-            thr = st.slider(f"{tier}: stop at confidence ≥", 0.30, 0.95, float(base.threshold), 0.01, key=f"thr_{tier}")
-            calls = st.slider(f"{tier}: max model calls", 1, 8, base.max_calls, key=f"calls_{tier}")
-            policies[tier] = replace(base, threshold=thr, max_calls=calls)
-        settings = replace(settings, policies=policies)
 
 document_only = scope != "Auto"
 
@@ -247,27 +190,6 @@ st.markdown(
     "<p>Ask a question and see how NeuroRoute chooses a model, searches for evidence, or uses a tool.</p></div>",
     unsafe_allow_html=True,
 )
-
-
-def mode_banner() -> None:
-    if backend.simulated:
-        st.markdown(
-            '<div class="nr-banner nr-sim"><b>Demo mode · No key required</b><br>'
-            "Try real routing, document search, and the calculator. Model responses and performance estimates are simulated.</div>",
-            unsafe_allow_html=True,
-        )
-    else:
-        st.markdown(
-            '<div class="nr-banner nr-live"><b>Live mode</b> · Model requests go to the configured provider.</div>',
-            unsafe_allow_html=True,
-        )
-
-
-mode_banner()
-
-
-def used_large(trace: dict) -> bool:
-    return any(s["kind"] in ("generate", "revise") and s.get("role") == "large" for s in trace["steps"])
 
 
 def render_trace(t: dict) -> None:
@@ -309,40 +231,41 @@ def render_trace(t: dict) -> None:
     if components:
         st.write(" → ".join(components))
     st.image(route_svg(t), width="stretch")
-    if t.get("plan"):
-        plan_budget = inr_cost(t["plan"]["max_cost_usd"], 2)
-        st.caption(f"Plan: **{t['plan']['label']}** · stops when confidence ≥ {t['plan']['threshold']:.2f} · "
-                   f"budget ≤ {t['plan']['max_calls']} calls / {plan_budget} / {t['plan']['max_latency_s']:.0f}s · stop reason: `{t['stop_reason']}`")
+    with st.expander("Routing details and execution trace"):
+        if t.get("plan"):
+            plan_budget = inr_cost(t["plan"]["max_cost_usd"], 2)
+            st.caption(f"Plan: **{t['plan']['label']}** · stops when confidence ≥ {t['plan']['threshold']:.2f} · "
+                       f"budget ≤ {t['plan']['max_calls']} calls / {plan_budget} / {t['plan']['max_latency_s']:.0f}s · stop reason: `{t['stop_reason']}`")
 
-    left, right = st.columns(2)
-    with left:
-        st.markdown("##### Why this route")
-        reasons = (t.get("features") or {}).get("reasons", [])
-        feats = t.get("features") or {}
-        lines = [f"Complexity **{feats.get('complexity', 0):.2f}**, risk **{feats.get('risk', 0):.2f}** → tier **{t['tier']}**"] + reasons + t.get("notes", [])
-        st.markdown("\n".join(f"- {line}" for line in lines))
-    with right:
-        st.markdown("##### Confidence signals")
-        signals = t.get("signals") or {}
-        if not signals:
-            st.caption("No confidence signals for this run.")
-        for name, value in signals.items():
-            st.progress(min(max(float(value), 0.0), 1.0), text=f"{name} = {value:.2f}" + (f" · weight {WEIGHTS[name]:.2f}" if name in WEIGHTS else ""))
+        left, right = st.columns(2)
+        with left:
+            st.markdown("##### Why this route")
+            reasons = (t.get("features") or {}).get("reasons", [])
+            feats = t.get("features") or {}
+            lines = [f"Complexity **{feats.get('complexity', 0):.2f}**, risk **{feats.get('risk', 0):.2f}** → tier **{t['tier']}**"] + reasons + t.get("notes", [])
+            st.markdown("\n".join(f"- {line}" for line in lines))
+        with right:
+            st.markdown("##### Confidence signals")
+            signals = t.get("signals") or {}
+            if not signals:
+                st.caption("No confidence signals for this run.")
+            for name, value in signals.items():
+                st.progress(min(max(float(value), 0.0), 1.0), text=f"{name} = {value:.2f}" + (f" · weight {WEIGHTS[name]:.2f}" if name in WEIGHTS else ""))
 
-    st.markdown("##### Execution trace")
-    rows = [
-        {
-            "step": s["kind"],
-            "component": (s.get("model") or s.get("role") or "-"),
-            "latency (ms)": round(s["latency_s"] * 1000),
-            "tokens in/out": f"{s['prompt_tokens']}/{s['completion_tokens']}" if s["prompt_tokens"] or s["completion_tokens"] else "-",
-            "cost (₹)": round(s["cost_usd"] * USD_INR_RATE, 6),
-            "confidence": None if s.get("confidence") is None else round(s["confidence"], 2),
-            "note": s.get("note", "")[:140] or (s.get("output", "")[:140] if s["kind"] in ("verify",) else ""),
-        }
-        for s in t["steps"]
-    ]
-    st.dataframe(pd.DataFrame(rows), hide_index=True)
+        st.markdown("##### Execution trace")
+        rows = [
+            {
+                "step": s["kind"],
+                "component": (s.get("model") or s.get("role") or "-"),
+                "latency (ms)": round(s["latency_s"] * 1000),
+                "tokens in/out": f"{s['prompt_tokens']}/{s['completion_tokens']}" if s["prompt_tokens"] or s["completion_tokens"] else "-",
+                "cost (₹)": round(s["cost_usd"] * USD_INR_RATE, 6),
+                "confidence": None if s.get("confidence") is None else round(s["confidence"], 2),
+                "note": s.get("note", "")[:140] or (s.get("output", "")[:140] if s["kind"] in ("verify",) else ""),
+            }
+            for s in t["steps"]
+        ]
+        st.dataframe(pd.DataFrame(rows), hide_index=True)
 
     if t.get("hits"):
         with st.expander(f"Sources used ({len(t['hits'])})"):
@@ -350,68 +273,32 @@ def render_trace(t: dict) -> None:
                 location = f" › {hit['heading']}" if hit["heading"] else ""
                 st.text(f"[{index}] {hit['source']}{location}")
                 st.caption(hit["text"])
-    with st.expander("Raw trace (machine-readable)"):
-        display_trace = json.loads(json.dumps(t))
-        display_trace["total_cost_inr"] = display_trace.pop("total_cost_usd") * USD_INR_RATE
-        if display_trace.get("plan") and "max_cost_usd" in display_trace["plan"]:
-            display_trace["plan"]["max_cost_inr"] = display_trace["plan"].pop("max_cost_usd") * USD_INR_RATE
-        for step in display_trace.get("steps", []):
-            if "cost_usd" in step:
-                step["cost_inr"] = step.pop("cost_usd") * USD_INR_RATE
-        st.json(display_trace, expanded=False)
 
 
 tab_play, tab_compare, tab_eval, tab_how = st.tabs(["🎮 Playground", "⚖️ Compare with fixed pipeline", "📊 Evaluation", "🧩 How it works"])
 
 # ------------------------------------------------------------------ playground
 with tab_play:
-    if document_only:
-        st.caption(f"Answering from {scope.lower()}. Select a built-in example to return to Auto.")
-    else:
-        st.caption("Try **Easy**, **Calculation**, and **From documents** in turn to see three different routes.")
-    items = list(EXAMPLES.items())
-    for row in (items[:4], items[4:]):
-        for col, (label, text) in zip(st.columns(4), row):
-            col.button(label, key=f"ex_{label}", on_click=select_example, args=(text, scope_key), width="stretch")
+    st.selectbox("Try an example", list(EXAMPLES), index=None, placeholder="Choose a sample question",
+                 key="example_picker", on_change=select_example, args=(scope_key,))
     st.text_area("Ask anything", key="query", height=80, on_change=clear_example)
-    if st.button("Run NeuroRoute", type="primary"):
+    run_col, preview_col = st.columns([1, 4])
+    run = run_col.button("Run NeuroRoute", type="primary")
+    show_preview = preview_col.button("Preview route")
+    if (run or show_preview) and not ss.query.strip():
+        st.info("Enter a question to continue.")
+    elif show_preview:
+        preview = preview_route(ss.query, sources_for(ss.query), settings, document_only=document_only)
+        plan = preview["plan"]
+        st.write(" → ".join(plan["planned_nodes"]))
+        st.caption(f"{plan['tier'].title()} tier · up to {plan['max_calls']} model calls · zero API requests for this preview.")
+    elif run:
         with st.spinner("Routing and executing…"):
             engine = NeuroRouteEngine(settings, sources_for(ss.query), backend)
             trace = engine.run(ss.query, document_only=document_only)
         ss.last_trace = trace.to_dict()
-        ss.history.append(
-            {
-                "question": ss.query[:70],
-                "tier": trace.tier,
-                "route": trace.plan.get("label", ""),
-                "latency_ms": round(trace.total_latency_s * 1000),
-                "cost_usd": round(trace.total_cost_usd, 6),
-                "calls": trace.total_calls,
-                "confidence": trace.confidence,
-                "used_large": used_large(ss.last_trace),
-                "status": trace.status,
-            }
-        )
     if ss.last_trace:
         render_trace(ss.last_trace)
-    else:
-        st.info("Pick an example above and press **Run NeuroRoute**.")
-
-    if ss.history:
-        st.markdown("##### This session")
-        hist = pd.DataFrame(ss.history)
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Queries", len(hist))
-        m2.metric("No large model needed", f"{(~hist['used_large']).mean():.0%}")
-        m3.metric("Avg model calls", f"{hist['calls'].mean():.1f}")
-        m4.metric("Total est. cost", inr_cost(hist["cost_usd"].sum()))
-        hist_view = hist.drop(columns=["used_large", "cost_usd"]).copy()
-        hist_view["cost (₹)"] = hist["cost_usd"] * USD_INR_RATE
-        st.dataframe(hist_view.iloc[::-1], hide_index=True)
-        if st.button("Clear session log"):
-            ss.history.clear()
-            ss.last_trace = None
-            st.rerun()
 
 # ------------------------------------------------------------------ compare
 with tab_compare:
@@ -559,7 +446,7 @@ with tab_how:
         "**Flow:** Input → Complexity/Risk Estimator → Route plan → Execution → Confidence check → *escalate or stop*. "
         "The plan decides which model runs, whether to retrieve, whether a tool replaces the model, whether to verify, how much budget to spend, and when to stop."
     )
-    st.markdown("### Tier policies (editable in the sidebar)")
+    st.markdown("### Tier policies")
     st.dataframe(
         pd.DataFrame(
             [
@@ -588,7 +475,7 @@ with tab_how:
         "Weights are renormalised over the signals available for a query. After combining, hard rules apply: "
         "abstaining or openly unsure answers are capped, and high-risk answers without a pointer to a qualified professional are capped."
     )
-    st.markdown("### Limitations (read before trusting a number)")
+    st.markdown("### Limitations")
     st.markdown(
         "- Confidence is a **heuristic**, not a calibrated probability.\n"
         "- The router uses transparent rules; thresholds must be tuned on the dev split and checked on the test split.\n"
@@ -597,3 +484,8 @@ with tab_how:
         "- Cost uses configurable placeholder prices; replace them with the provider's current prices.\n"
         "- Not medical, legal or financial advice."
     )
+
+    with st.expander("About the developer"):
+        st.markdown("**Deepak Kumar Gaund** · Final-year B.Tech student in Electronics and Communication Engineering at MNNIT Allahabad.")
+        st.write("I built NeuroRoute to explore how much computation different questions actually need.")
+        st.markdown("[GitHub profile](https://github.com/Deepak4053)")

@@ -39,10 +39,10 @@ def estimate_tokens(text: str) -> int:
 # --------------------------------------------------------------------------- live
 class LiveBackend:
     simulated = False
-    _clients: dict[tuple[str, str], object] = {}
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._clients: dict[tuple[str, str], object] = {}
 
     def _client(self, spec: ModelSpec):
         key = (spec.base_url, spec.api_key)
@@ -97,15 +97,15 @@ class LiveBackend:
                 ct = getattr(usage, "completion_tokens", None) or estimate_tokens(text)
                 return LLMResult(text, int(pt), int(ct), latency, spec.model)
             except (openai.AuthenticationError, openai.PermissionDeniedError) as exc:
-                raise LLMError(f"Authentication failed for '{spec.role}': check the API key ({exc}).") from exc
+                raise LLMError(f"Authentication failed for '{spec.role}': check the API key.") from exc
             except openai.NotFoundError as exc:
-                raise LLMError(f"Model '{spec.model}' was not found: check the model name ({exc}).") from exc
+                raise LLMError(f"Model '{spec.model}' was not found: check the model name.") from exc
             except openai.BadRequestError as exc:
-                raise LLMError(f"Bad request to '{spec.model}': {exc}") from exc
+                raise LLMError(f"Bad request to '{spec.model}'. Check the model settings and API key.") from exc
             except (openai.RateLimitError, openai.APITimeoutError, openai.APIConnectionError, openai.InternalServerError) as exc:
                 last_error = f"{type(exc).__name__}"
                 if attempt >= self.settings.max_retries:
-                    raise LLMError(f"{last_error} after {attempt + 1} attempts: {exc}") from exc
+                    raise LLMError(f"{last_error} after {attempt + 1} attempts.") from exc
                 wait = min(2.0**attempt + random.random(), 20.0)
                 response_obj = getattr(exc, "response", None)
                 retry_after = response_obj.headers.get("retry-after") if response_obj is not None else None
@@ -118,7 +118,7 @@ class LiveBackend:
                     raise LLMError(f"{last_error}: not enough time budget left to retry.") from exc
                 time.sleep(wait)
             except openai.APIStatusError as exc:
-                raise LLMError(f"API error {exc.status_code} from '{spec.model}': {exc}") from exc
+                raise LLMError(f"API error {exc.status_code} from '{spec.model}'.") from exc
         raise LLMError(last_error)
 
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from .config import Settings, TierPolicy
 from .confidence import (
     ABSTAIN_CONSENSUS_CONFIDENCE,
+    REFERRAL_RE,
     VERDICT_SCORE,
     agreement,
     apply_caps,
@@ -97,6 +98,7 @@ class Candidate:
     confidence: float
     signals: dict
     abstain: bool
+    eligible: bool
     index: int
 
 
@@ -286,22 +288,25 @@ class NeuroRouteEngine:
             confidence = combine(signals)
 
             if self._should_verify(policy, confidence, abstained or hedge_score(answer) <= 0.3):
-                vstep, vres = self._verify(query, answer, hits, budget)
-                trace.steps.append(vstep)
+                vstep, vres = self._verify(query, answer, hits, budget, trace)
                 if vres is not None:
                     verdict, reason = parse_verdict(vres.text)
                     signals["verifier"] = VERDICT_SCORE[verdict]
                     critique = reason
                     vstep.note = f"{verdict}: {reason}"
                     confidence = combine(signals)
-                else:
+                elif vstep is not None:
                     trace.notes.append(f"Verification failed ({vstep.note[:100]}).")
 
             confidence, cap_notes = apply_caps(confidence, answer, plan.tier, abstained)
             trace.notes.extend(cap_notes)
             step.confidence = confidence
             step.meta["signals"] = {k: v for k, v in signals.items() if v is not None}
-            candidates.append(Candidate(answer, role, confidence, signals, abstained, idx))
+            eligible = abstained or policy.verify != "always" or (
+                signals["verifier"] == VERDICT_SCORE["SUPPORTED"]
+                and (plan.tier != "high-risk" or bool(REFERRAL_RE.search(answer)))
+            )
+            candidates.append(Candidate(answer, role, confidence, signals, abstained, eligible, idx))
 
             # ---- stop / escalate decision
             if abstained and previous is not None and previous.abstain:
@@ -309,15 +314,14 @@ class NeuroRouteEngine:
                 stop_reason = "abstained_consensus"
                 trace.notes.append("Both model runs say the documents do not contain the answer → stopping and abstaining.")
                 break
-            if confidence >= policy.threshold and not abstained:
+            if eligible and confidence >= policy.threshold and not abstained:
                 stop_reason = "confident"
                 break
             if idx < len(policy.ladder) - 1:
                 nxt = "large" if policy.ladder[idx + 1] == "revise" else policy.ladder[idx + 1]
-                trace.notes.append(
-                    f"Escalation: {role} confidence {confidence:.2f} < {policy.threshold:.2f} "
-                    f"({weakest_signal(signals)}) → {nxt}."
-                )
+                reason = (f"confidence {confidence:.2f} below {policy.threshold:.2f} ({weakest_signal(signals)})"
+                          if eligible else "mandatory review did not approve this answer")
+                trace.notes.append(f"Escalation: {role} → {nxt} ({reason}).")
 
         trace.stop_reason = stop_reason
         if not candidates:
@@ -325,7 +329,14 @@ class NeuroRouteEngine:
             trace.error = last_failure or "No model produced an answer."
             return
 
-        best = max(candidates, key=lambda c: (c.confidence, c.index))
+        eligible_candidates = [candidate for candidate in candidates if candidate.eligible]
+        if not eligible_candidates:
+            trace.status = "low_confidence"
+            trace.stop_reason = "review_required"
+            trace.answer = "I couldn’t verify an answer to this question. Please consult a qualified professional."
+            trace.confidence = None
+            return
+        best = max(eligible_candidates, key=lambda c: (c.confidence, c.index))
         trace.answer, trace.signals = best.text, {k: v for k, v in best.signals.items() if v is not None}
         trace.confidence = best.confidence
         if best.abstain:
@@ -345,22 +356,22 @@ class NeuroRouteEngine:
             return confidence < policy.threshold + policy.verify_margin
         return False
 
-    def _verify(self, query: str, answer: str, hits, budget: Budget):
+    def _verify(self, query: str, answer: str, hits, budget: Budget, trace: Trace):
         blocked = budget.check()
         if blocked:
-            step = Step("verify", role="verifier", ok=False, note=f"skipped: {blocked}")
-            return step, None
+            trace.notes.append(f"Verification skipped: {blocked}.")
+            return None, None
         step, result = _call_model(
             self.settings, self.backend, "verifier", verify_messages(query, answer, hits), "verify", "verify",
             budget.timeout(self.settings.timeout_s),
         )
+        trace.steps.append(step)
         budget.calls += 1
         budget.cost += step.cost_usd
         return step, result
 
     def _get_critique(self, query: str, previous: Candidate, hits, trace: Trace, budget: Budget) -> str:
-        vstep, vres = self._verify(query, previous.text, hits, budget)
-        trace.steps.append(vstep)
+        vstep, vres = self._verify(query, previous.text, hits, budget, trace)
         if vres is None:
             return ""
         verdict, reason = parse_verdict(vres.text)

@@ -61,7 +61,7 @@ class ModelSpec:
     role: str
     model: str
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     price_in: float  # USD per 1M input tokens (PLACEHOLDER - verify on the pricing page)
     price_out: float  # USD per 1M output tokens
     max_tokens: int
@@ -116,7 +116,7 @@ class Settings:
         return all(spec.ready for spec in self.models.values())
 
 
-def _spec(role: str, default_model: str, default_in: float, default_out: float, default_tokens: int) -> ModelSpec:
+def _spec(role: str, default_model: str, default_in: float, default_out: float, default_tokens: int, session_key: str = "") -> ModelSpec:
     prefix = role.upper()
     api_key = (
         _get(f"{prefix}_API_KEY")
@@ -125,10 +125,16 @@ def _spec(role: str, default_model: str, default_in: float, default_out: float, 
         or _get("GOOGLE_API_KEY")
         or ""
     )
+    endpoint = _get(f"{prefix}_BASE_URL") or _get("LLM_BASE_URL") or GEMINI_OPENAI_BASE
+    model = _get(f"{prefix}_MODEL", default_model) or default_model
+    if session_key:
+        if endpoint.rstrip("/") != GEMINI_OPENAI_BASE.rstrip("/"):
+            model = default_model
+        endpoint, api_key = GEMINI_OPENAI_BASE, session_key
     return ModelSpec(
         role=role,
-        model=_get(f"{prefix}_MODEL", default_model) or default_model,
-        base_url=_get(f"{prefix}_BASE_URL") or _get("LLM_BASE_URL") or GEMINI_OPENAI_BASE,
+        model=model,
+        base_url=endpoint,
         api_key=api_key,
         price_in=_get_float(f"{prefix}_PRICE_IN", default_in),
         price_out=_get_float(f"{prefix}_PRICE_OUT", default_out),
@@ -137,13 +143,14 @@ def _spec(role: str, default_model: str, default_in: float, default_out: float, 
     )
 
 
-def load_settings(backend: str | None = None) -> Settings:
+def load_settings(backend: str | None = None, *, session_key: str = "") -> Settings:
     """Build settings. backend: None/'auto' -> live if keys exist, else demo."""
-    small = _spec("small", "gemini-3.1-flash-lite", 0.10, 0.40, 600)
-    large = _spec("large", "gemini-3.6-flash", 0.50, 3.00, 1000)
+    session_key = session_key.strip()
+    small = _spec("small", "gemini-3.1-flash-lite", 0.10, 0.40, 600, session_key)
+    large = _spec("large", "gemini-3.6-flash", 0.50, 3.00, 1000, session_key)
     # The verifier defaults to the large model; point VERIFIER_MODEL / VERIFIER_BASE_URL
     # at a different model or provider for a more independent check.
-    verifier_default = _spec("verifier", large.model, large.price_in, large.price_out, 300)
+    verifier_default = _spec("verifier", large.model, large.price_in, large.price_out, 300, session_key)
     models = {"small": small, "large": large, "verifier": verifier_default}
 
     choice = (backend or _get("NEUROROUTE_BACKEND", "auto") or "auto").lower()

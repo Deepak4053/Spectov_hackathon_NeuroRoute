@@ -225,3 +225,9 @@ def build_plan(features: Features, settings: Settings) -> Plan:
             )
     nodes += ["confidence", "output"]
     return Plan(tier, policy, use_retrieval, tier == "tool", label, nodes)
+
+
+def preview_route(query: str, retriever: Retriever, settings: Settings, *, document_only: bool = False) -> dict:
+    """Use the same estimator and planner as execution, without contacting a model."""
+    features = estimate(" ".join(query.split()), retriever, settings, document_only=document_only)
+    return {"features": features.to_dict(), "plan": build_plan(features, settings).to_dict()}
