@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 
 from .config import Settings, TierPolicy
-from .retrieval import Hit, Retriever
+from .retrieval import Hit, Relevance, Retriever, requests_documents
 from .tools import CalcResult, try_calculate
 
 REASONING_RE = re.compile(
@@ -107,13 +107,19 @@ def estimate(query: str, retriever: Retriever, settings: Settings, *, document_o
     n_words = len(query.split())
     reasons: list[str] = []
 
-    calc = None if document_only else try_calculate(query)
-    rel = retriever.relevance(query, settings.top_k, document_only=document_only)
+    explicit_reference = requests_documents(query)
+    requires_documents = document_only or explicit_reference
+    calc = None if requires_documents else try_calculate(query)
+    rel = Relevance([], 0.0, [], 0.0) if calc else retriever.relevance(
+        query, settings.top_k, document_only=requires_documents,
+    )
     covered = bool(rel.hits and rel.coverage >= settings.retrieval_min_coverage and rel.specific_terms)
     about_docs = bool(rel.hits and rel.domain_terms)
-    use_retrieval = document_only or bool((covered or about_docs) and not calc)
+    use_retrieval = requires_documents or covered or about_docs
     if document_only:
         reasons.append("Document-only scope selected → search the selected knowledge base")
+    elif explicit_reference:
+        reasons.append("The question asks about a file → use the selected documents")
     elif use_retrieval and covered:
         reasons.append(
             f"Documents cover {rel.coverage:.0%} of the query's key terms (specific: {', '.join(rel.specific_terms[:4])}) → use retrieval"
@@ -125,6 +131,9 @@ def estimate(query: str, retriever: Retriever, settings: Settings, *, document_o
         )
     elif rel.hits:
         reasons.append(f"Documents cover only {rel.coverage:.0%} of the query → skip retrieval")
+
+    if not use_retrieval and not rel.hits and not calc:
+        reasons.append("No clear match to the indexed documents → use the model directly")
 
     reasoning_hits = sorted({m.lower() for m in REASONING_RE.findall(query)})
     risk_hits: list[str] = []

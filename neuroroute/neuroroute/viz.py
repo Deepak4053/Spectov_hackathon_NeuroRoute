@@ -44,16 +44,6 @@ def _node_for_step(step: dict) -> str | None:
     return _KIND_TO_NODE.get(kind)
 
 
-def _center_left(node: str) -> tuple[float, float]:
-    _, x, row, _ = _NODES[node]
-    return x - _W / 2, _ROW_Y[row] + _H / 2
-
-
-def _center_right(node: str) -> tuple[float, float]:
-    _, x, row, _ = _NODES[node]
-    return x + _W / 2, _ROW_Y[row] + _H / 2
-
-
 def route_svg(trace: dict) -> str:
     """Render which nodes actually ran, in order, with latency/call counts and escalation arrows.
 
@@ -86,8 +76,18 @@ def route_svg(trace: dict) -> str:
         escalated = nxt in model_nodes and prev in model_nodes | {"verify"}
         edges.append((prev, nxt, escalated))
 
+    # Keep the architecture overview in its own tab. The execution graph contains
+    # only visited components, with repeated calls shown on the same node.
+    columns = sorted({_NODES[node][1] for node in stats})
+    layout = {}
+    for node in stats:
+        label, column, row, colour = _NODES[node]
+        shares_column = any(other != node and _NODES[other][1] == column for other in stats)
+        layout[node] = (label, 62 + columns.index(column) * 145, row if shares_column else 0, colour)
+    width = 124 + (len(columns) - 1) * 145
+    height = 243 if any(row for _, _, row, _ in layout.values()) else 180
     parts = [
-        '<svg viewBox="0 -28 1070 243" xmlns="http://www.w3.org/2000/svg" role="img" '
+        f'<svg viewBox="0 -28 {width} {height}" xmlns="http://www.w3.org/2000/svg" role="img" '
         'aria-label="Route graph showing which components ran" style="width:100%;height:auto;max-width:1070px">'
         "<style>svg{color:#1f2937;font-family:system-ui,-apple-system,'Segoe UI',sans-serif}"
         "@media (prefers-color-scheme:dark){svg{color:#e5e7eb}}</style>"
@@ -95,12 +95,12 @@ def route_svg(trace: dict) -> str:
     # edges first (under nodes)
     for src, dst, escalated in edges:
         colour = "#f97316" if escalated else "#6366f1"
-        sx, sy = _center_right(src)
-        dx, dy = _center_left(dst)
-        _, sxn, srow, _ = _NODES[src]
-        _, dxn, drow, _ = _NODES[dst]
+        _, sxn, srow, _ = layout[src]
+        _, dxn, drow, _ = layout[dst]
+        sx, sy = sxn + _W / 2, _ROW_Y[srow] + _H / 2
+        dx, dy = dxn - _W / 2, _ROW_Y[drow] + _H / 2
         skipped_between = srow == drow and any(
-            n != src and n != dst and _NODES[n][2] == srow and sxn < _NODES[n][1] < dxn for n in _NODES
+            row == srow and sxn < x < dxn for _, x, row, _ in layout.values()
         )
         if skipped_between:  # arc over the nodes that were skipped instead of drawing through them
             x1, y1, x2, y2 = sxn, _ROW_Y[srow], dxn, _ROW_Y[drow]
@@ -113,8 +113,6 @@ def route_svg(trace: dict) -> str:
             arrow = f"{dx:.0f},{dy:.0f} {dx - 9:.0f},{dy - 5:.0f} {dx - 9:.0f},{dy + 5:.0f}"
             lx, ly = mid, _ROW_Y[0] - 8
         else:  # backwards hop (e.g. verifier -> large): loop underneath
-            _, sxn, srow, _ = _NODES[src]
-            _, dxn, drow, _ = _NODES[dst]
             x1, y1 = sxn, _ROW_Y[srow] + _H
             x2, y2 = dxn, _ROW_Y[drow] + _H
             depth = max(y1, y2) + 42
@@ -128,23 +126,18 @@ def route_svg(trace: dict) -> str:
                 f'<text x="{lx:.0f}" y="{ly:.0f}" text-anchor="middle" font-size="12" font-weight="700" fill="{colour}">▼ escalate</text>'
             )
     # nodes
-    for node, (label, x, row, colour) in _NODES.items():
+    for node, (label, x, row, colour) in layout.items():
         y = _ROW_Y[row]
-        info = stats.get(node)
-        if info:
-            fill, stroke, dash, opacity = f"{colour}26", colour, "", 1.0
-            sub = ""
-            if node in {"small", "large", "revise", "verify"}:
-                sub = f"{info['calls']}× · {info['latency']:.2f}s"
-            elif node in {"retrieve", "calculator"}:
-                sub = "used"
-            if info["failed"]:
-                stroke, sub = "#ef4444", sub + " ⚠"
-        else:
-            fill, stroke, dash, opacity, sub = "none", "#94a3b8", ' stroke-dasharray="4 4"', 0.5, "skipped"
+        info = stats[node]
+        stroke = "#ef4444" if info["failed"] else colour
+        sub = ""
+        if node in {"small", "large", "revise", "verify"}:
+            sub = f"{info['calls']}× · {info['latency']:.2f}s"
+        if info["failed"]:
+            sub += " ⚠"
         parts.append(
-            f'<g opacity="{opacity}"><rect x="{x - _W / 2}" y="{y}" width="{_W}" height="{_H}" rx="10" fill="{fill}" '
-            f'stroke="{stroke}" stroke-width="{2 if info else 1.2}"{dash}/>'
+            f'<g><rect x="{x - _W / 2}" y="{y}" width="{_W}" height="{_H}" rx="10" fill="{colour}26" '
+            f'stroke="{stroke}" stroke-width="2"/>'
             f'<text x="{x}" y="{y + 20}" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">{escape(label)}</text>'
             f'<text x="{x}" y="{y + 36}" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.7">{escape(sub)}</text></g>'
         )

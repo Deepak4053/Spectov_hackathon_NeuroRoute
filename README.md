@@ -39,12 +39,14 @@ Open the Playground and select an example or upload a file under **Knowledge bas
 
 | In the Playground | What to look for |
 | --- | --- |
-| Keep **Answer from** on **Auto** and ask *What is 18% of 7,500?* | The local calculator returns **1,350** with **0 model calls**. The fixed large-model pipeline made **1 model call** for the same question in a Demo-mode comparison. |
-| Choose **Sample documents** and ask *How long are Starter plan backups retained?* | The app returns **7 days** and cites the supporting passage. Expand **Sources used** to inspect it. |
-| Keep **Answer from** on **Auto** and select **Docs + math**. | The app reads the included API allowance and overage rate, then computes **₹15** locally with two citations and zero model calls. |
-| With **Sample documents** selected, ask *What was Aurora Cloud’s total revenue in 2025?* | The app abstains because the sample documents lack the answer. |
+| **Easy** | “What is the capital of India?” uses the small model. The answer is New Delhi. |
+| **Calculation** | The local calculator returns **1,350** for *18% of 7,500*, with **0 model calls**. |
+| **From documents** | Auto retrieves the Starter backup policy and cites the passage giving **7 days**. Expand **Sources used** to read it. |
+| **Docs + math** | The router retrieves the API allowance and overage rate, then computes **₹15** locally with two citations and zero model calls. |
+| **Reasoning** and **High-risk** | In Demo mode the sky question escalates from the small model to the large model. The medication question starts with the large model and goes to a verifier. |
+| **Not in docs** | The router searches for Aurora Cloud’s revenue and abstains when it finds no supporting figure. |
 
-To use your own files, upload TXT, Markdown, or text-based PDFs under **Knowledge base** and select **Uploaded documents**. This searches your uploads and adds numbered citations to answers, including page numbers for PDF excerpts. Run OCR on image-only scans before uploading.
+**Auto** is the default. Upload a TXT, Markdown, or text-based PDF and ask about it in the same Playground. For example, ask *Summarize my uploaded file*, then enter *18% of 7,500* to see the route switch from a cited document answer to the calculator. Built-in examples always use Auto and the sample library. Choose **Uploaded documents only** or **Sample documents only** when every answer must come from that source. PDF citations include page headings when available.
 
 ## Compare routes and evaluate
 

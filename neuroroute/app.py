@@ -38,7 +38,7 @@ div[data-testid="stMetricValue"] {font-size: 1.5rem;}
 )
 
 EXAMPLES = {
-    "⚡ Easy": "What is the capital of France?",
+    "⚡ Easy": "What is the capital of India?",
     "🧮 Calculation": "What is 18% of 7,500?",
     "📄 From documents": "How long are Starter plan backups retained?",
     "🔗 Docs + math": "A Starter customer used 130,000 API calls in a month. What is the overage charge?",
@@ -48,7 +48,8 @@ EXAMPLES = {
 }
 
 ss = st.session_state
-ss.setdefault("query", EXAMPLES["📄 From documents"])
+ss.setdefault("query", EXAMPLES["⚡ Easy"])
+ss.setdefault("example_query", None)
 ss.setdefault("history", [])
 ss.setdefault("upload_cache", {})
 ss.setdefault("upload_widget_revision", 0)
@@ -61,10 +62,24 @@ def clear_previous_answer() -> None:
     ss.last_trace = None
 
 
+def clear_example() -> None:
+    ss.example_query = None
+    clear_previous_answer()
+
+
+def select_example(question: str, scope_key: str) -> None:
+    ss[scope_key] = "Auto"
+    ss.query = question
+    ss.example_query = question
+    ss.cmp_query = question
+    clear_previous_answer()
+
+
 def reset_uploads() -> None:
     ss.upload_cache = {}
+    ss.pop("upload_index", None)
     ss.upload_widget_revision += 1
-    clear_previous_answer()
+    clear_example()
 
 
 def load_uploads(uploads) -> dict[str, str]:
@@ -94,12 +109,21 @@ def load_uploads(uploads) -> dict[str, str]:
             suffix += 1
         documents[label] = text
 
-    if current.keys() != ss.upload_cache.keys():
-        if documents and not ss.upload_cache and ss.query == EXAMPLES["📄 From documents"]:
+    if current.keys() != ss.upload_cache.keys() or "upload_index" not in ss:
+        index = Retriever()
+        for name, text in documents.items():
+            index.add_document(name, text)
+        ss.upload_index = index
+        if documents and not ss.upload_cache and ss.query in EXAMPLES.values():
             ss.query = ""
-        clear_previous_answer()
+        clear_example()
     ss.upload_cache = current
     return documents
+
+
+@st.cache_resource
+def sample_library() -> Retriever:
+    return Retriever.from_directory(DOCS_DIR)
 
 
 # ------------------------------------------------------------------ sidebar
@@ -115,24 +139,20 @@ with st.sidebar:
     if uploads:
         st.button("Remove uploaded documents", on_click=reset_uploads)
 
-    scopes = ["Auto", "Sample documents"]
+    scopes = ["Auto", "Sample documents only"]
     if documents:
-        scopes.insert(0, "Uploaded documents")
+        scopes.append("Uploaded documents only")
+    scope_key = f"routing_scope_{bool(documents)}"
     scope = st.selectbox(
-        "Answer from", scopes, key=f"answer_scope_{bool(documents)}", on_change=clear_previous_answer,
-        help="Document modes answer with citations from the selected files. Auto uses adaptive routing.",
+        "Answer from", scopes, key=scope_key, on_change=clear_example,
+        help="Auto selects a route for each question. Choose a documents-only mode to require a cited answer from those files.",
     )
-    sample_retriever = Retriever.from_directory(DOCS_DIR)
-    if scope == "Uploaded documents":
-        retriever = Retriever()
-    elif scope == "Auto" and documents:
-        retriever = Retriever.from_directory(DOCS_DIR)
-    else:
-        retriever = sample_retriever
-    if scope != "Sample documents":
-        for name, text in documents.items():
-            label = f"{name} (upload)" if name in retriever.sources else name
-            retriever.add_document(label, text)
+    sample_retriever = sample_library()
+    retriever = sample_retriever
+    if documents and scope != "Sample documents only":
+        retriever = ss.upload_index
+        if scope == "Auto":
+            st.caption("Auto uses your uploads when a question needs document evidence. Built-in examples use the sample library.")
     with st.expander("Indexed sources"):
         st.dataframe(
             pd.DataFrame([{"document": name, "chunks": count} for name, count in retriever.sources.items()]),
@@ -210,7 +230,12 @@ with st.sidebar:
         settings = replace(settings, policies=policies)
 
 document_only = scope != "Auto"
-engine = NeuroRouteEngine(settings, retriever, backend)
+
+
+def sources_for(question: str) -> Retriever:
+    if scope == "Auto" and ss.example_query == question:
+        return sample_retriever
+    return retriever
 
 
 def inr_cost(cost_usd: float, digits: int = 4) -> str:
@@ -273,7 +298,16 @@ def render_trace(t: dict) -> None:
     c5.markdown("**Confidence** (heuristic)")
     c5.markdown(confidence_gauge(t["confidence"], thr), unsafe_allow_html=True)
 
-    st.markdown("##### Route graph: what actually ran")
+    st.markdown("##### Executed route")
+    labels = {"retrieve": "Document search", "calculator": "Local calculator", "verify": "Verifier", "revise": "Revision"}
+    components = []
+    for step in t["steps"]:
+        if step["kind"] == "generate":
+            components.append(f"{step['role'].capitalize()} model")
+        elif step["kind"] in labels:
+            components.append(labels[step["kind"]])
+    if components:
+        st.write(" → ".join(components))
     st.image(route_svg(t), width="stretch")
     if t.get("plan"):
         plan_budget = inr_cost(t["plan"]["max_cost_usd"], 2)
@@ -332,16 +366,17 @@ tab_play, tab_compare, tab_eval, tab_how = st.tabs(["🎮 Playground", "⚖️ C
 # ------------------------------------------------------------------ playground
 with tab_play:
     if document_only:
-        st.caption(f"Answering from {scope.lower()}. Ask a question about a file or try ‘Summarize this document.’")
+        st.caption(f"Answering from {scope.lower()}. Select a built-in example to return to Auto.")
     else:
-        st.caption("Start with **Calculation** or **From documents**, then check the route and sources below the answer.")
+        st.caption("Try **Easy**, **Calculation**, and **From documents** in turn to see three different routes.")
     items = list(EXAMPLES.items())
     for row in (items[:4], items[4:]):
         for col, (label, text) in zip(st.columns(4), row):
-            col.button(label, key=f"ex_{label}", on_click=lambda t=text: ss.update(query=t), width="stretch")
-    st.text_area("Ask anything", key="query", height=80)
+            col.button(label, key=f"ex_{label}", on_click=select_example, args=(text, scope_key), width="stretch")
+    st.text_area("Ask anything", key="query", height=80, on_change=clear_example)
     if st.button("Run NeuroRoute", type="primary"):
         with st.spinner("Routing and executing…"):
+            engine = NeuroRouteEngine(settings, sources_for(ss.query), backend)
             trace = engine.run(ss.query, document_only=document_only)
         ss.last_trace = trace.to_dict()
         ss.history.append(
@@ -384,12 +419,13 @@ with tab_compare:
     q_cmp = st.text_input("Question", value=ss.query, key="cmp_query")
     include_small = st.checkbox("Also run a fixed small-model baseline", value=False)
     if st.button("Compare", type="primary"):
+        comparison_sources = sources_for(q_cmp)
         runners = {
-            "NeuroRoute": engine.run,
-            "Fixed: RAG + large": FixedPipeline(settings, retriever, backend, "large").run,
+            "NeuroRoute": NeuroRouteEngine(settings, comparison_sources, backend).run,
+            "Fixed: RAG + large": FixedPipeline(settings, comparison_sources, backend, "large").run,
         }
         if include_small:
-            runners["Fixed: RAG + small"] = FixedPipeline(settings, retriever, backend, "small").run
+            runners["Fixed: RAG + small"] = FixedPipeline(settings, comparison_sources, backend, "small").run
         results = {}
         with st.spinner("Running all pipelines…"):
             for name, run in runners.items():

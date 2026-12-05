@@ -26,7 +26,7 @@ _TOKEN = re.compile(r"\d+(?:\.\d+)?|[a-z]+")
 def stem(token: str) -> str:
     """Tiny, consistent stemmer: plans/plan, charged/charges/charge, retained/retain all collapse."""
     t = token
-    if t.replace(".", "").isdigit() or len(t) <= 3:
+    if t.replace(".", "").isdigit() or len(t) <= 3 or t == "https":
         return t
     if t.endswith("ies") and len(t) > 4:
         t = t[:-3] + "y"
@@ -151,6 +151,22 @@ def document_overview(query: str) -> bool:
     ))
 
 
+def requests_documents(query: str) -> bool:
+    """A reference to a selected file makes the answer evidence-bound even in Auto."""
+    return document_overview(query) or bool(re.search(
+        r"\b(?:the|this|these|my|our|attached|uploaded|provided|selected)\s+"
+        r"(?:(?:attached|uploaded|provided|selected)\s+)?(?:documents?|files?|pdfs?|uploads?)\b",
+        query, re.IGNORECASE,
+    ))
+
+
+# A shared unit or conversational word gives little evidence of a shared subject.
+_ROUTING_NOISE = set(content_terms(
+    "second minute hour day week month year time monthly per between since get much many "
+    "long explain compare difference briefly give answer question"
+))
+
+
 def read_document(name: str, data: bytes) -> str:
     if Path(name).suffix.lower() == ".pdf":
         text = read_pdf(data)
@@ -189,7 +205,7 @@ class Retriever:
         self._tf: list[Counter] = []
         self._len: list[int] = []
         self._df: Counter = Counter()
-        self._doc_df: Counter = Counter()  # in how many document *titles* each term appears
+        self._doc_df: Counter = Counter()  # leading subject of each document title
         self._avg_len = 1.0
         self.sources: dict[str, int] = {}
 
@@ -225,7 +241,8 @@ class Retriever:
             self._tf.append(counts)
             self._len.append(max(len(terms), 1))
             self._df.update(counts.keys())
-            titles.setdefault(chunk.source, set()).update(content_terms(chunk.heading.split(" › ")[0]))
+            title = content_terms(chunk.heading.split(" › ")[0])
+            titles.setdefault(chunk.source, set()).update(title[:1])
         for title_terms in titles.values():  # document-title vocabulary (e.g. the product name)
             self._doc_df.update(title_terms)
         self._avg_len = (sum(self._len) / len(self._len)) if self._len else 1.0
@@ -255,11 +272,36 @@ class Retriever:
         return matched / total if total else 0.0
 
     def domain_terms(self, q_terms: list[str]) -> list[str]:
-        """Title words shared by (almost) every document, e.g. the product name: a strong 'this is about my docs' signal."""
+        """A recurring leading title word can identify the subject even when the answer is missing."""
         n_docs = len(self.sources)
         if n_docs < 2:
             return []
-        return [t for t in q_terms if self._doc_df.get(t, 0) >= 0.8 * n_docs and len(t) > 3]
+        anchors = [t for t in q_terms if self._doc_df.get(t, 0) >= 0.8 * n_docs and len(t) > 3]
+        other_topics = set(q_terms).difference(anchors, _ROUTING_NOISE)
+        if other_topics and not other_topics.intersection(self._df):
+            return []
+        return anchors
+
+    def may_cover(self, query: str, terms: list[str]) -> bool:
+        """Cheap vocabulary check before ranking passages in Auto mode."""
+        if self.domain_terms(terms):
+            return True
+        topics = {t for t in terms if t.isalpha() and t not in _ROUTING_NOISE}
+        matched = topics.intersection(self._df)
+        if not matched:
+            return False
+        definition = re.fullmatch(r"\s*what(?: is|'s) an? ([\w -]+)[?!.]*\s*", query, re.I)
+        if definition:
+            # A passing mention (e.g. "no credit card required") cannot define a term.
+            subject = re.escape(definition[1].strip())
+            defines = re.compile(rf"(?:^|[.!?]\s+)(?:(?:a|an|the)\s+)?{subject}\s+(?:is|means|refers to)\b", re.I | re.M)
+            return any(defines.search(c.text) for c in self.chunks)
+        comparison = re.search(r"\b(?:compare|difference between) (.+?) (?:and|with) (.+?)[?.!]*$", query, re.I)
+        if comparison:
+            left, right = (set(content_terms(side)) - _ROUTING_NOISE for side in comparison.groups())
+            if not ((left - right) & matched and (right - left) & matched):
+                return False
+        return len(matched) >= 2 or matched == topics
 
     def search(self, query: str, k: int = 3) -> list[Hit]:
         if not self.chunks:
@@ -284,14 +326,17 @@ class Retriever:
     def relevance(self, query: str, k: int = 3, *, document_only: bool = False) -> Relevance:
         """Search + judge whether the docs genuinely cover the query."""
         start = time.perf_counter()
-        hits = self.document_hits(query, k) if document_only else self.search(query, k)
         q_terms = list(dict.fromkeys(content_terms(query)))
+        if not document_only and not self.may_cover(query, q_terms):
+            return Relevance([], 0.0, [], time.perf_counter() - start)
+        hits = self.document_hits(query, k) if document_only else self.search(query, k)
         specific: list[str] = []
         if hits and q_terms:
             idf_max = self._idf("\x00unseen")
             top = hits[0].chunk.id
             specific = [
-                t for t in q_terms if t in self._tf[top] and self._idf(t) >= 0.35 * idf_max
+                t for t in q_terms if t in self._tf[top] and t not in _ROUTING_NOISE
+                and (len(self.chunks) == 1 or self._idf(t) >= 0.35 * idf_max)
             ]
         coverage = hits[0].coverage if hits else 0.0
         return Relevance(hits, coverage, specific, time.perf_counter() - start, self.domain_terms(q_terms))

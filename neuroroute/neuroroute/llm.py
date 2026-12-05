@@ -124,6 +124,7 @@ class LiveBackend:
 
 # --------------------------------------------------------------------------- demo
 _GENERAL = [
+    (r"capital of india\b", "The capital of India is New Delhi.", "small"),
     (r"capital of france", "The capital of France is Paris.", "small"),
     (r"leap year", "A leap year has 366 days.", "small"),
     (r"romeo and juliet", "Romeo and Juliet was written by William Shakespeare.", "small"),

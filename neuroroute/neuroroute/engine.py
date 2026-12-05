@@ -181,7 +181,9 @@ class NeuroRouteEngine:
         started = time.perf_counter()
         feats = estimate(query, self.retriever, self.settings, document_only=document_only)
         plan = build_plan(feats, self.settings)
-        estimate_time = max(0.0, time.perf_counter() - started - feats.retrieval_latency_s)
+        estimate_time = time.perf_counter() - started
+        if plan.use_retrieval:
+            estimate_time = max(0.0, estimate_time - feats.retrieval_latency_s)
         trace.tier, trace.features, trace.plan = plan.tier, feats.to_dict(), plan.to_dict()
         trace.steps.append(
             Step("estimate", latency_s=estimate_time, note=f"tier={plan.tier} · complexity {feats.complexity:.2f} · risk {feats.risk:.2f}")
@@ -201,7 +203,7 @@ class NeuroRouteEngine:
             sources = "; ".join(f"{h.chunk.label} ({h.coverage:.0%})" for h in hits)
             trace.steps.append(Step("retrieve", latency_s=feats.retrieval_latency_s, note=sources))
         trace.hits = [h.to_dict() for h in hits]
-        if document_only and not hits:
+        if plan.use_retrieval and not hits:
             _no_document_evidence(trace)
             return
 
@@ -250,10 +252,10 @@ class NeuroRouteEngine:
                     break
 
             if rung == "revise" and previous is not None:
-                messages = revise_messages(query, hits, previous.text, critique, document_only=document_only)
+                messages = revise_messages(query, hits, previous.text, critique, document_only=plan.use_retrieval)
                 kind, purpose = "revise", "revise"
             else:
-                messages = generation_messages(query, hits, document_only=document_only)
+                messages = generation_messages(query, hits, document_only=plan.use_retrieval)
                 kind, purpose = "generate", "generate"
 
             step, result = _call_model(
@@ -267,7 +269,7 @@ class NeuroRouteEngine:
                 trace.notes.append(f"{role} model failed ({step.note[:120]}) → trying the next rung.")
                 continue
 
-            answer = _document_answer(result.text, hits, trace) if document_only else result.text
+            answer = _document_answer(result.text, hits, trace) if plan.use_retrieval else result.text
             abstained = is_abstain(answer)
             signals: dict[str, float | None] = {
                 "retrieval": hits[0].coverage if hits else None,
