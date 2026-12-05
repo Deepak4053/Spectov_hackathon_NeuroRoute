@@ -1,4 +1,7 @@
 .env
-.env.*
-node_modules/
-work/
+.streamlit/secrets.toml
+__pycache__/
+*.pyc
+.pytest_cache/
+results/
+.venv/
