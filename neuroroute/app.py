@@ -145,7 +145,7 @@ with st.sidebar:
     backend = make_backend(settings)
     USD_INR_RATE = settings.usd_inr_rate
     if backend.simulated:
-        st.caption("Demo mode · simulated model responses and timings.")
+        st.caption("Demo mode · Explore without an API key.")
     else:
         st.caption("Live mode · using your Gemini key." if session_key else "Live mode · using server credentials.")
     st.markdown("### Documents")
@@ -190,6 +190,20 @@ st.markdown(
     "<p>Ask a question and see how NeuroRoute chooses a model, searches for evidence, or uses a tool.</p></div>",
     unsafe_allow_html=True,
 )
+
+
+if backend.simulated:
+    st.markdown(
+        '<div class="nr-banner nr-sim"><b>Demo mode</b> · Explore NeuroRoute without an API key. '
+        'Routing, retrieval and calculations run locally; model responses, latency and cost are simulated. '
+        'Connect your Gemini API key in the sidebar for live inference.</div>',
+        unsafe_allow_html=True,
+    )
+else:
+    st.markdown(
+        '<div class="nr-banner nr-live"><b>Live mode</b> · NeuroRoute is connected to the AI inference engine.</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def render_trace(t: dict) -> None:
@@ -275,7 +289,50 @@ def render_trace(t: dict) -> None:
                 st.caption(hit["text"])
 
 
-tab_play, tab_compare, tab_eval, tab_how = st.tabs(["🎮 Playground", "⚖️ Compare with fixed pipeline", "📊 Evaluation", "🧩 How it works"])
+tab_overview, tab_play, tab_compare, tab_eval, tab_how, tab_about = st.tabs([
+    "🏠 Overview", "🎮 Playground", "⚖️ Compare", "📊 Evaluation", "🧩 How it works", "👤 About Me"
+])
+
+# ------------------------------------------------------------------ project overview
+with tab_overview:
+    st.subheader("Smarter inference. Only the computation you need.")
+    st.markdown(
+        "NeuroRoute is an adaptive AI inference system that chooses a computational pathway "
+        "for each question instead of sending every request to the same large language model. "
+        "It aims to balance answer quality, estimated cost and response time while making "
+        "the routing decisions transparent."
+    )
+    a, b, c = st.columns(3)
+    for col, title, detail in [
+        (a, "⚡ Efficiency", "Use a smaller model for simple requests and a calculator for supported arithmetic."),
+        (b, "🛡️ Reliability", "Retrieve relevant evidence, review uncertain answers and abstain when support is insufficient."),
+        (c, "🔎 Transparency", "Inspect route decisions, confidence signals, model calls, estimated costs and latency."),
+    ]:
+        with col, st.container(border=True):
+            st.markdown(f"**{title}**")
+            st.write(detail)
+    left, right = st.columns(2)
+    with left, st.container(border=True):
+        st.markdown("### The problem")
+        st.write("Fixed AI pipelines can waste computation on easy questions while providing insufficient checks for difficult or sensitive ones. A single workflow does not fit every request.")
+    with right, st.container(border=True):
+        st.markdown("### My approach")
+        st.write("A rule-based router estimates complexity, risk and document coverage. It selects models, retrieval, tools and verification as needed, then uses confidence signals and budget targets to decide whether to stop or escalate.")
+    st.markdown("### How NeuroRoute works")
+    st.graphviz_chart(ARCHITECTURE_DOT)
+    st.markdown("### Example routing decisions")
+    st.table(pd.DataFrame([
+        {"Request type": "Simple arithmetic", "Typical route": "Calculator only", "Why": "No model call required"},
+        {"Request type": "General knowledge", "Typical route": "Small model", "Why": "Avoid unnecessary larger-model calls"},
+        {"Request type": "Document question", "Typical route": "Retrieval + model", "Why": "Ground the response in supplied evidence"},
+        {"Request type": "Complex or high-risk", "Typical route": "Model escalation / verification", "Why": "Apply additional checks where needed"},
+        {"Request type": "Missing evidence", "Typical route": "Abstain or flag uncertainty", "Why": "Avoid unsupported claims"},
+    ]))
+    st.markdown("### Technology stack")
+    st.markdown("`Python` · `Streamlit` · `Gemini / OpenAI-compatible APIs` · `RAG` · `Pandas` · `Pytest`")
+    st.markdown("### Potential applications")
+    st.write("Enterprise knowledge assistants, customer support, document question answering and cost-aware AI services.")
+    st.info("Try the Playground with your own TXT, Markdown or PDF documents, or compare adaptive and fixed pipelines in Evaluation. Demo metrics are illustrative; confidence scores are heuristic.")
 
 # ------------------------------------------------------------------ playground
 with tab_play:
@@ -377,8 +434,9 @@ with tab_eval:
         meta = ss.eval["meta"]
         if meta["simulated"]:
             st.markdown(
-                '<div class="nr-banner nr-sim"><b>These results come from the simulated demo backend.</b> '
-                "They show the pipeline works; they are not real model performance. Do not submit them as results.</div>",
+                '<div class="nr-banner nr-sim"><b>Demo evaluation</b> · '
+                "Explore how the routing strategies behave using simulated model responses. "
+                "Switch to live inference for measured model results.</div>",
                 unsafe_allow_html=True,
             )
         st.markdown(f"**Split:** {meta['split']} · **Questions:** {meta['questions']} · **Backend:** {meta['backend']}")
@@ -485,7 +543,38 @@ with tab_how:
         "- Not medical, legal or financial advice."
     )
 
-    with st.expander("About the developer"):
-        st.markdown("**Deepak Kumar Gaund** · Final-year B.Tech student in Electronics and Communication Engineering at MNNIT Allahabad.")
-        st.write("I built NeuroRoute to explore how much computation different questions actually need.")
-        st.markdown("[GitHub profile](https://github.com/Deepak4053)")
+# ------------------------------------------------------------------ developer profile
+with tab_about:
+    st.markdown('<div class="nr-hero"><h1>Deepak Kumar Gaund</h1><p>Final-year B.Tech student · AI/ML &amp; Software Development</p></div>', unsafe_allow_html=True)
+    left, right = st.columns([2, 1])
+    with left:
+        st.markdown("### About me")
+        st.write(
+            "I am a final-year Electronics and Communication Engineering student at Motilal Nehru National Institute of Technology (MNNIT) Allahabad. "
+            "I am interested in artificial intelligence, machine learning and software development. "
+            "I enjoy building practical AI applications, solving problems and exploring ways to make intelligent systems more efficient, reliable and accessible."
+        )
+        st.markdown("### Why NeuroRoute?")
+        st.write(
+            "My goal with NeuroRoute is to explore how AI systems can choose the right amount of computation for a task. "
+            "Rather than relying on a large model for every question, the project combines routing, retrieval, tools and verification to make inference more resource-aware and explainable."
+        )
+    with right, st.container(border=True):
+        st.markdown("### Profile")
+        st.markdown("**Education**  \nB.Tech, ECE · MNNIT Allahabad")
+        st.markdown("**Focus areas**  \nAI/ML, Generative AI, AI agents, software engineering")
+        st.markdown("**GitHub**  \n[github.com/Deepak4053](https://github.com/Deepak4053)")
+    st.markdown("### Technical skills")
+    st.markdown("`Python` · `C++` · `Machine Learning` · `Deep Learning` · `RAG` · `LangChain` · `LangGraph` · `FastAPI` · `Streamlit` · `SQL`")
+    st.markdown("### Other projects")
+    p1, p2, p3 = st.columns(3)
+    for col, title, desc, link in [
+        (p1, "ArthaDrishti AI", "Financial intelligence platform with document Q&A and market insights.", "https://github.com/Deepak4053/ArthaDrishti_AI"),
+        (p2, "Doctor Booking Agent", "Conversational appointment scheduling with LangGraph and SQLite.", "https://github.com/Deepak4053/Doctor_booking_agent"),
+        (p3, "MediGuru AI", "Medical information assistant using hybrid retrieval and RAG.", "https://mediguruaibydeepak.streamlit.app"),
+    ]:
+        with col, st.container(border=True):
+            st.markdown(f"**{title}**")
+            st.write(desc)
+            st.markdown(f"[Explore project]({link})")
+    st.caption("NeuroRoute · Developer profile")
