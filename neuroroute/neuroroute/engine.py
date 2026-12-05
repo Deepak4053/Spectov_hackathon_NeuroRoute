@@ -29,16 +29,11 @@ from .confidence import (
     weakest_signal,
 )
 from .llm import LLMError, LLMResult
-from .prompts import generation_messages, revise_messages, verify_messages
-from .retrieval import Hit, Retriever
+from .prompts import DOCUMENT_ABSTAIN, generation_messages, revise_messages, verify_messages
+from .retrieval import Retriever
 from .router import build_plan, estimate
 
 MODEL_STEP_KINDS = {"generate", "verify", "revise"}
-_OVERVIEW_RE = re.compile(
-    r"\b(summar\w*|overview|main\s+points?|key\s+points?|highlights?|about\s+this\s+(?:doc\w*|file|pdf|text)|"
-    r"what\s+is\s+(?:this|the)\s+(?:doc\w*|file|pdf|text)\s+about|contents?\s+of)\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass
@@ -146,15 +141,31 @@ def _call_model(settings: Settings, backend, role: str, messages: list[dict], pu
     return step, result
 
 
+def _document_answer(text: str, hits, trace: Trace) -> str:
+    if is_abstain(text):
+        return text
+    citations = [int(value) for value in re.findall(r"\[(\d+)\]", text)]
+    if not citations or any(not 1 <= number <= len(hits) for number in citations):
+        trace.notes.append("The answer did not cite a valid retrieved excerpt.")
+        return DOCUMENT_ABSTAIN
+    return text
+
+
+def _no_document_evidence(trace: Trace) -> None:
+    trace.answer = DOCUMENT_ABSTAIN
+    trace.status, trace.stop_reason, trace.confidence = "abstained", "no_document_evidence", 0.0
+    trace.notes.append("No matching excerpt was found in the selected documents.")
+
+
 class NeuroRouteEngine:
     def __init__(self, settings: Settings, retriever: Retriever, backend) -> None:
         self.settings, self.retriever, self.backend = settings, retriever, backend
 
-    def run(self, query: str, force_retrieval: bool = False) -> Trace:
+    def run(self, query: str, force_retrieval: bool = False, *, document_only: bool = False) -> Trace:
         t0 = time.perf_counter()
         trace = Trace(system="neuroroute", query=query, simulated=getattr(self.backend, "simulated", False))
         try:
-            self._run(" ".join(query.split()), trace, t0, force_retrieval)
+            self._run(" ".join(query.split()), trace, t0, document_only=document_only or force_retrieval)
         except Exception as exc:  # last-resort guard: the UI must never crash
             trace.status, trace.stop_reason = "error", "error"
             trace.error = f"{type(exc).__name__}: {exc}"
@@ -163,26 +174,11 @@ class NeuroRouteEngine:
         return trace
 
     # ------------------------------------------------------------------ internals
-    def _run(self, query: str, trace: Trace, t0: float, force_retrieval: bool = False) -> None:
+    def _run(self, query: str, trace: Trace, t0: float, *, document_only: bool = False) -> None:
         if not query:
             raise ValueError("Empty query")
         started = time.perf_counter()
-        feats = estimate(query, self.retriever, self.settings)
-        if force_retrieval and not feats.calc:
-            feats.use_retrieval = True
-            if not feats.hits and self.retriever.chunks and (
-                len(self.retriever.chunks) <= 6 or _OVERVIEW_RE.search(query)
-            ):
-                limit = max(self.settings.top_k, 6)
-                feats.hits = [Hit(chunk, 0.0, 0.0) for chunk in self.retriever.chunks[:limit]]
-                feats.reasons.insert(
-                    0,
-                    "Uploaded-document mode is on; included document passages for overview/paraphrased matching.",
-                )
-            elif feats.hits:
-                feats.reasons.insert(0, "Uploaded-document mode is on; matching document passages are included.")
-            else:
-                feats.reasons.insert(0, "Uploaded-document mode is on, but no matching passage was found.")
+        feats = estimate(query, self.retriever, self.settings, document_only=document_only)
         plan = build_plan(feats, self.settings)
         estimate_time = max(0.0, time.perf_counter() - started - feats.retrieval_latency_s)
         trace.tier, trace.features, trace.plan = plan.tier, feats.to_dict(), plan.to_dict()
@@ -199,19 +195,14 @@ class NeuroRouteEngine:
             trace.status, trace.stop_reason = "answered", "tool_exact"
             return
 
-        if force_retrieval and not feats.hits:
-            trace.steps.append(Step("retrieve", latency_s=feats.retrieval_latency_s, note="No matching passages found in the uploaded documents."))
-            trace.status = "abstained"
-            trace.stop_reason = "no_document_match"
-            trace.answer = "I don't know based on the uploaded documents because no matching passage was found. Try asking with terms used in the document."
-            trace.notes.append("No model call was made because uploaded-document mode requires supporting passages.")
-            return
-
         hits = feats.hits if plan.use_retrieval else []
         if plan.use_retrieval:
             sources = "; ".join(f"{h.chunk.label} ({h.coverage:.0%})" for h in hits)
             trace.steps.append(Step("retrieve", latency_s=feats.retrieval_latency_s, note=sources))
         trace.hits = [h.to_dict() for h in hits]
+        if document_only and not hits:
+            _no_document_evidence(trace)
+            return
         context = "\n".join(h.chunk.text for h in hits)
 
         policy, budget = plan.policy, Budget(plan.policy, t0)
@@ -239,10 +230,10 @@ class NeuroRouteEngine:
                     break
 
             if rung == "revise" and previous is not None:
-                messages = revise_messages(query, hits, previous.text, critique, documents_only=force_retrieval)
+                messages = revise_messages(query, hits, previous.text, critique, document_only=document_only)
                 kind, purpose = "revise", "revise"
             else:
-                messages = generation_messages(query, hits, documents_only=force_retrieval)
+                messages = generation_messages(query, hits, document_only=document_only)
                 kind, purpose = "generate", "generate"
 
             step, result = _call_model(
@@ -256,7 +247,7 @@ class NeuroRouteEngine:
                 trace.notes.append(f"{role} model failed ({step.note[:120]}) → trying the next rung.")
                 continue
 
-            answer = result.text
+            answer = _document_answer(result.text, hits, trace) if document_only else result.text
             abstained = is_abstain(answer)
             signals: dict[str, float | None] = {
                 "retrieval": hits[0].coverage if hits else None,
@@ -365,7 +356,7 @@ class FixedPipeline:
     def name(self) -> str:
         return f"fixed-{self.role}"
 
-    def run(self, query: str) -> Trace:
+    def run(self, query: str, *, document_only: bool = False) -> Trace:
         t0 = time.perf_counter()
         trace = Trace(system=self.name, query=query, simulated=getattr(self.backend, "simulated", False))
         trace.tier = "fixed"
@@ -373,20 +364,25 @@ class FixedPipeline:
             q = " ".join(query.split())
             if not q:
                 raise ValueError("Empty query")
-            hits = self.retriever.search(q, self.settings.top_k)
+            search = self.retriever.document_hits if document_only else self.retriever.search
+            hits = search(q, self.settings.top_k)
             trace.hits = [h.to_dict() for h in hits]
             if hits:
                 trace.steps.append(Step("retrieve", latency_s=time.perf_counter() - t0, note="always retrieves top-k"))
+            if document_only and not hits:
+                _no_document_evidence(trace)
+                trace.total_latency_s = time.perf_counter() - t0
+                return trace
             step, result = _call_model(
-                self.settings, self.backend, self.role, generation_messages(q, hits), "generate", "generate",
+                self.settings, self.backend, self.role, generation_messages(q, hits, document_only=document_only), "generate", "generate",
                 self.settings.timeout_s,
             )
             trace.steps.append(step)
             if result is None:
                 trace.status, trace.stop_reason, trace.error = "error", "error", step.note
             else:
-                trace.answer = result.text
-                trace.status = "abstained" if is_abstain(result.text) else "answered"
+                trace.answer = _document_answer(result.text, hits, trace) if document_only else result.text
+                trace.status = "abstained" if is_abstain(trace.answer) else "answered"
                 trace.stop_reason = "single_pass"
         except Exception as exc:
             trace.status, trace.stop_reason = "error", "error"

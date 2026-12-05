@@ -7,13 +7,15 @@
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 import time
 from dataclasses import dataclass
 
 from .config import ModelSpec, Settings
-from .retrieval import content_terms
+from .prompts import DOCUMENT_ABSTAIN, DOCUMENT_ONLY
+from .retrieval import content_terms, document_overview
 
 
 class LLMError(RuntimeError):
@@ -145,8 +147,40 @@ _GENERAL = [
 _DEMO_LATENCY = {"small": 0.12, "large": 0.45, "verifier": 0.30}
 
 
-def _sentences(text: str) -> list[str]:
-    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.replace("\n", " ")) if s.strip()]
+def _sentences(text: str, *, preserve_lines: bool = False) -> list[str]:
+    pattern = r"(?<=[.!?])\s+|\n+" if preserve_lines else r"(?<=[.!?])\s+"
+    body = text if preserve_lines else text.replace("\n", " ")
+    return [sentence.strip() for sentence in re.split(pattern, body) if sentence.strip()]
+
+
+_QUESTION_TERMS = {
+    "document", "pdf", "file", "upload", "provid", "based", "announc", "say", "stated",
+}
+_EQUIVALENT_TERMS = {"kickoff": "start", "begin": "start", "begins": "start", "schedul": "start"}
+
+
+def _document_terms(text: str) -> set[str]:
+    return {_EQUIVALENT_TERMS.get(word, word) for word in content_terms(text)} - _QUESTION_TERMS
+
+
+def _extract_document_answer(question: str, context: str, role: str) -> str:
+    excerpts = json.loads(context)
+    if document_overview(question):
+        return "\n".join(
+            f"{' '.join(_sentences(excerpt['text'], preserve_lines=True)[:2])} [{excerpt['number']}]"
+            for excerpt in excerpts if excerpt["text"].strip()
+        ) or DOCUMENT_ABSTAIN
+
+    terms = _document_terms(question)
+    scored = []
+    for excerpt in excerpts:
+        for sentence in _sentences(excerpt["text"], preserve_lines=True):
+            overlap = len(terms & _document_terms(sentence))
+            if overlap >= min(2, len(terms)) and overlap:
+                scored.append((overlap / len(terms), sentence, excerpt["number"]))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    matches = [item for item in scored if item[0] >= 0.35]
+    return " ".join(f"{sentence} [{number}]" for _, sentence, number in matches[:1 if role == "small" else 2]) or DOCUMENT_ABSTAIN
 
 
 class DemoBackend:
@@ -173,7 +207,7 @@ class DemoBackend:
         elif purpose == "verify":
             text = self._verify(user)
         else:
-            text = self._generate(role, user)
+            text = self._generate(role, user, messages[0]["content"].startswith(DOCUMENT_ONLY))
         latency = _DEMO_LATENCY.get(role, 0.2) * self.settings.demo_latency_scale
         if latency:
             time.sleep(latency)
@@ -181,12 +215,14 @@ class DemoBackend:
         return LLMResult(text, estimate_tokens(prompt), estimate_tokens(text), latency, f"{spec.model} (simulated)", True)
 
     # -- generation ------------------------------------------------------------
-    def _generate(self, role: str, user: str) -> str:
+    def _generate(self, role: str, user: str, document_only: bool = False) -> str:
         question_match = re.search(r"Question:\s*(.+?)(?:\n\nA reviewer|\Z)", user, re.DOTALL)
         question = question_match.group(1).strip() if question_match else user
         context_match = re.search(r"Context:\n(.*?)\n\nQuestion:", user, re.DOTALL)
         context = context_match.group(1) if context_match else ""
 
+        if document_only:
+            return _extract_document_answer(question, context, role) if context else DOCUMENT_ABSTAIN
         q_terms = set(content_terms(question))
         # 1) the scripted general-knowledge base
         for pattern, answer, level in _GENERAL:

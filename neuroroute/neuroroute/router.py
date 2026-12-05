@@ -103,16 +103,18 @@ class Plan:
         }
 
 
-def estimate(query: str, retriever: Retriever, settings: Settings) -> Features:
+def estimate(query: str, retriever: Retriever, settings: Settings, *, document_only: bool = False) -> Features:
     n_words = len(query.split())
     reasons: list[str] = []
 
-    calc = try_calculate(query)
-    rel = retriever.relevance(query, settings.top_k)
+    calc = None if document_only else try_calculate(query)
+    rel = retriever.relevance(query, settings.top_k, document_only=document_only)
     covered = bool(rel.hits and rel.coverage >= settings.retrieval_min_coverage and rel.specific_terms)
     about_docs = bool(rel.hits and rel.domain_terms)
-    use_retrieval = bool((covered or about_docs) and not calc)
-    if use_retrieval and covered:
+    use_retrieval = document_only or bool((covered or about_docs) and not calc)
+    if document_only:
+        reasons.append("Document-only scope selected → search the selected knowledge base")
+    elif use_retrieval and covered:
         reasons.append(
             f"Documents cover {rel.coverage:.0%} of the query's key terms (specific: {', '.join(rel.specific_terms[:4])}) → use retrieval"
         )

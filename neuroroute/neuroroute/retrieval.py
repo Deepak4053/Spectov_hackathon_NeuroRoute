@@ -113,12 +113,12 @@ def chunk_text(source: str, text: str, max_words: int = 110) -> list[tuple[str, 
 
     pieces: list[tuple[str, str]] = []
     for heading, lines in sections:
-        body = " ".join(lines)
+        body = "\n".join(lines)
         words = body.split()
         if len(words) <= max_words:
             pieces.append((heading, body))
             continue
-        sentences = re.split(r"(?<=[.!?])\s+", body)
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", body)
         group: list[str] = []
         count = 0
         for sentence in sentences:
@@ -141,6 +141,29 @@ def chunk_text(source: str, text: str, max_words: int = 110) -> list[tuple[str, 
     return pieces
 
 
+def document_overview(query: str) -> bool:
+    """Recognize requests for an overview of the selected file or files."""
+    return bool(re.search(
+        r"\b(summarize|summarise|summary|overview)\b.{0,36}\b(documents?|files?|pdfs?|uploads?|this)\b"
+        r"|^\s*(summarize|summarise|summary|overview)[.!?\s]*$"
+        r"|\bwhat\s+(?:is|are)\s+(?:this|these|the|my)\b.{0,30}\b(documents?|files?|pdfs?)\s+about\b",
+        query, re.IGNORECASE,
+    ))
+
+
+def read_document(name: str, data: bytes) -> str:
+    if Path(name).suffix.lower() == ".pdf":
+        text = read_pdf(data)
+        if not text.strip():
+            raise ValueError("This PDF has no readable text. Run OCR or upload a text-selectable PDF.")
+    else:
+        encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        text = data.decode(encoding)
+    if not content_terms(text):
+        raise ValueError("This file has no readable text.")
+    return text
+
+
 def read_pdf(data: bytes) -> str:
     try:
         from io import BytesIO
@@ -149,7 +172,12 @@ def read_pdf(data: bytes) -> str:
     except ImportError as exc:  # pragma: no cover
         raise RuntimeError("PDF support needs `pip install pypdf`") from exc
     reader = PdfReader(BytesIO(data))
-    return "\n\n".join((page.extract_text() or "") for page in reader.pages)
+    pages = []
+    for number, page in enumerate(reader.pages, start=1):
+        text = (page.extract_text() or "").strip()
+        if text:
+            pages.append(f"## Page {number}\n\n{text}")
+    return "\n\n".join(pages)
 
 
 class Retriever:
@@ -242,10 +270,21 @@ class Retriever:
         scored.sort(reverse=True)
         return [Hit(self.chunks[i], score, self._coverage(q_terms, i)) for score, i in scored[:k]]
 
-    def relevance(self, query: str, k: int = 3) -> Relevance:
+    def document_hits(self, query: str, k: int = 3) -> list[Hit]:
+        if not document_overview(query):
+            return self.search(query, k)
+        # Start a file overview with one excerpt from each selected source.
+        first_chunks: dict[str, Chunk] = {}
+        for chunk in self.chunks:
+            first_chunks.setdefault(chunk.source, chunk)
+            if len(first_chunks) >= k:
+                break
+        return [Hit(chunk, 0.0, 0.0) for chunk in first_chunks.values()]
+
+    def relevance(self, query: str, k: int = 3, *, document_only: bool = False) -> Relevance:
         """Search + judge whether the docs genuinely cover the query."""
         start = time.perf_counter()
-        hits = self.search(query, k)
+        hits = self.document_hits(query, k) if document_only else self.search(query, k)
         q_terms = list(dict.fromkeys(content_terms(query)))
         specific: list[str] = []
         if hits and q_terms:

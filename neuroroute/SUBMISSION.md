@@ -32,7 +32,7 @@ Python; Streamlit interface; OpenAI-compatible client (Gemini models via the Gem
 Python 3, Streamlit, pandas, OpenAI Python SDK (used as an HTTP client for the Gemini OpenAI-compatible endpoint), pypdf, pytest.
 
 ## Architecture / workflow
-See the *How it works* tab and `README.md`. Flow: estimator → plan (tier: tool / easy / moderate / hard / high-risk) → execute rungs → confidence → stop or escalate.
+See the *How it works* tab and the [project README](../README.md). The estimator chooses a route, then the engine runs that route and checks confidence before it stops or escalates.
 
 ## Third-party technologies, models, datasets and tools (disclosure)
 - Models via API: ⟦small model name⟧ and ⟦large model name⟧ (Google Gemini API); verifier: ⟦same as large / other⟧

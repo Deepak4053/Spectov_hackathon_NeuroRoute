@@ -1,10 +1,11 @@
 """NeuroRoute: interactive Streamlit interface.   Run:  streamlit run app.py"""
 from __future__ import annotations
 
-import json
 import hashlib
-from datetime import datetime
+import json
 from dataclasses import replace
+from datetime import datetime
+from html import escape
 from importlib.util import find_spec
 
 import pandas as pd
@@ -15,7 +16,7 @@ from neuroroute.confidence import WEIGHTS
 from neuroroute.engine import FixedPipeline, NeuroRouteEngine
 from neuroroute.evaluation import by_category, compare, load_questions, run_eval, save_results, summarize
 from neuroroute.llm import make_backend
-from neuroroute.retrieval import Retriever, read_pdf
+from neuroroute.retrieval import Retriever, read_document
 from neuroroute.viz import ARCHITECTURE_DOT, confidence_gauge, route_svg, status_badge, tier_badge
 
 st.set_page_config(page_title="NeuroRoute", page_icon="🧭", layout="wide")
@@ -29,7 +30,7 @@ st.markdown(
 .nr-banner {border-radius: 10px; padding: .6rem .9rem; margin: .5rem 0 1rem; font-size: .92rem;}
 .nr-sim {background: rgba(245,158,11,.14); border: 1px solid rgba(245,158,11,.55);}
 .nr-live {background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.5);}
-.nr-answer {font-size: 1.08rem; line-height: 1.55;}
+.nr-answer {font-size: 1.08rem; line-height: 1.55; white-space: pre-wrap;}
 div[data-testid="stMetricValue"] {font-size: 1.5rem;}
 </style>
 """,
@@ -49,10 +50,56 @@ EXAMPLES = {
 ss = st.session_state
 ss.setdefault("query", EXAMPLES["📄 From documents"])
 ss.setdefault("history", [])
-ss.setdefault("extra_docs", {})
+ss.setdefault("upload_cache", {})
+ss.setdefault("upload_widget_revision", 0)
 ss.setdefault("last_trace", None)
 ss.setdefault("eval", None)
 ss.setdefault("api_test", None)
+
+
+def clear_previous_answer() -> None:
+    ss.last_trace = None
+
+
+def reset_uploads() -> None:
+    ss.upload_cache = {}
+    ss.upload_widget_revision += 1
+    clear_previous_answer()
+
+
+def load_uploads(uploads) -> dict[str, str]:
+    current = {}
+    documents = {}
+    for file in uploads or []:
+        content = file.getvalue()
+        key = (file.name, hashlib.sha256(content).hexdigest())
+        if key in current:
+            continue
+        cached = ss.upload_cache.get(key)
+        if cached is None:
+            try:
+                cached = (read_document(file.name, content), None)
+            except Exception as exc:
+                cached = ("", str(exc))
+        current[key] = cached
+        text, error = cached
+        if error:
+            st.error(f"{file.name}: {error}")
+            continue
+        name = " ".join(file.name.splitlines())
+        label = name
+        suffix = 2
+        while label in documents:
+            label = f"{name} ({suffix})"
+            suffix += 1
+        documents[label] = text
+
+    if current.keys() != ss.upload_cache.keys():
+        if documents and not ss.upload_cache and ss.query == EXAMPLES["📄 From documents"]:
+            ss.query = ""
+        clear_previous_answer()
+    ss.upload_cache = current
+    return documents
 
 
 # ------------------------------------------------------------------ sidebar
@@ -132,42 +179,43 @@ with st.sidebar:
         settings = replace(settings, policies=policies)
 
     st.markdown("### Knowledge base")
-    retriever = Retriever.from_directory(DOCS_DIR)
-    uploaded_retriever = Retriever()
-    for name, text in ss.extra_docs.items():
-        retriever.add_document(name, text)
-        uploaded_retriever.add_document(name, text)
-    uploads = st.file_uploader("Add .txt / .md / .pdf", type=["txt", "md", "pdf"], accept_multiple_files=True)
-    for f in uploads or []:
-        if f.name not in ss.extra_docs:
-            try:
-                ss.extra_docs[f.name] = read_pdf(f.getvalue()) if f.name.lower().endswith(".pdf") else f.getvalue().decode("utf-8", "ignore")
-                retriever.add_document(f.name, ss.extra_docs[f.name])
-                uploaded_retriever.add_document(f.name, ss.extra_docs[f.name])
-            except Exception as exc:
-                st.error(f"{f.name}: {exc}")
-    st.dataframe(pd.DataFrame([{"document": n, "chunks": c} for n, c in retriever.sources.items()]), hide_index=True)
-    for name, text in ss.extra_docs.items():
-        if not text.strip():
-            st.warning(f"{name}: no readable text was extracted. Scanned PDFs need OCR before upload.")
-        else:
-            with st.expander(f"Preview extracted text · {name}"):
-                st.caption(f"{len(text):,} characters extracted")
-                st.text(text[:1200] + ("…" if len(text) > 1200 else ""))
-    force_uploaded_docs = False
-    if ss.extra_docs:
-        force_uploaded_docs = st.checkbox(
-            "Require uploaded-document evidence for each answer",
-            value=True,
-            key="force_uploaded_docs",
-            help="Search uploaded files on every question. If no passage matches, NeuroRoute will say it could not find the answer instead of guessing.",
-        )
-    if ss.extra_docs and st.button("Remove uploaded documents"):
-        ss.extra_docs.clear()
-        st.rerun()
+    uploads = st.file_uploader(
+        "Add .txt / .md / .pdf", type=["txt", "md", "pdf"], accept_multiple_files=True,
+        key=f"documents_{ss.upload_widget_revision}",
+    )
+    documents = load_uploads(uploads)
+    if uploads:
+        st.button("Remove uploaded documents", on_click=reset_uploads)
 
+    scopes = ["Auto", "Sample documents"]
+    if documents:
+        scopes.insert(0, "Uploaded documents")
+    scope = st.selectbox(
+        "Answer from", scopes, key=f"answer_scope_{bool(documents)}", on_change=clear_previous_answer,
+        help="Document modes answer with citations from the selected files. Auto uses adaptive routing.",
+    )
+    sample_retriever = Retriever.from_directory(DOCS_DIR)
+    if scope == "Uploaded documents":
+        retriever = Retriever()
+    elif scope == "Auto" and documents:
+        retriever = Retriever.from_directory(DOCS_DIR)
+    else:
+        retriever = sample_retriever
+    if scope != "Sample documents":
+        for name, text in documents.items():
+            label = f"{name} (upload)" if name in retriever.sources else name
+            retriever.add_document(label, text)
+    st.dataframe(
+        pd.DataFrame([{"document": name, "chunks": count} for name, count in retriever.sources.items()]),
+        hide_index=True,
+    )
+    for name, text in documents.items():
+        with st.expander(f"Preview extracted text · {name}"):
+            st.caption(f"{len(text):,} characters extracted")
+            st.text(text[:1200] + ("…" if len(text) > 1200 else ""))
+
+document_only = scope != "Auto"
 engine = NeuroRouteEngine(settings, retriever, backend)
-uploaded_engine = NeuroRouteEngine(settings, uploaded_retriever, backend)
 
 
 def inr_cost(cost_usd: float, digits: int = 4) -> str:
@@ -223,7 +271,7 @@ def render_trace(t: dict) -> None:
         if t["status"] == "error":
             st.error(t.get("error") or "Something went wrong.")
         else:
-            st.markdown(f'<div class="nr-answer">{t["answer"]}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="nr-answer">{escape(t["answer"])}</div>', unsafe_allow_html=True)
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.markdown("**Route tier**")
@@ -274,9 +322,10 @@ def render_trace(t: dict) -> None:
 
     if t.get("hits"):
         with st.expander(f"Sources used ({len(t['hits'])})"):
-            for h in t["hits"]:
-                st.markdown(f"**{h['source']}** › {h['heading']} · relevance {h['coverage']:.0%}")
-                st.caption(h["text"])
+            for index, hit in enumerate(t["hits"], 1):
+                location = f" › {hit['heading']}" if hit["heading"] else ""
+                st.text(f"[{index}] {hit['source']}{location}")
+                st.caption(hit["text"])
     with st.expander("Raw trace (machine-readable)"):
         display_trace = json.loads(json.dumps(t))
         display_trace["total_cost_inr"] = display_trace.pop("total_cost_usd") * USD_INR_RATE
@@ -292,7 +341,10 @@ tab_play, tab_compare, tab_eval, tab_how = st.tabs(["🎮 Playground", "⚖️ C
 
 # ------------------------------------------------------------------ playground
 with tab_play:
-    st.caption("Try an example or type your own question.")
+    if document_only:
+        st.caption(f"Answering from {scope.lower()}. Ask a question about a file or try ‘Summarize this document.’")
+    else:
+        st.caption("Try an example or type your own question.")
     items = list(EXAMPLES.items())
     for row in (items[:4], items[4:]):
         for col, (label, text) in zip(st.columns(4), row):
@@ -300,11 +352,7 @@ with tab_play:
     st.text_area("Ask anything", key="query", height=80)
     if st.button("Run NeuroRoute", type="primary"):
         with st.spinner("Routing and executing…"):
-            trace = (
-                uploaded_engine.run(ss.query, force_retrieval=True)
-                if force_uploaded_docs
-                else engine.run(ss.query)
-            )
+            trace = engine.run(ss.query, document_only=document_only)
         ss.last_trace = trace.to_dict()
         ss.history.append(
             {
@@ -346,15 +394,16 @@ with tab_compare:
     q_cmp = st.text_input("Question", value=ss.query, key="cmp_query")
     include_small = st.checkbox("Also run a fixed small-model baseline", value=False)
     if st.button("Compare", type="primary"):
-        active_engine = uploaded_engine if force_uploaded_docs else engine
-        active_retriever = uploaded_retriever if force_uploaded_docs else retriever
-        runners = {"NeuroRoute": lambda q: active_engine.run(q, force_retrieval=force_uploaded_docs), "Fixed: RAG + large": FixedPipeline(settings, active_retriever, backend, "large").run}
+        runners = {
+            "NeuroRoute": engine.run,
+            "Fixed: RAG + large": FixedPipeline(settings, retriever, backend, "large").run,
+        }
         if include_small:
-            runners["Fixed: RAG + small"] = FixedPipeline(settings, active_retriever, backend, "small").run
+            runners["Fixed: RAG + small"] = FixedPipeline(settings, retriever, backend, "small").run
         results = {}
         with st.spinner("Running all pipelines…"):
             for name, run in runners.items():
-                results[name] = run(q_cmp)
+                results[name] = run(q_cmp, document_only=document_only)
         cols = st.columns(len(results))
         for col, (name, tr) in zip(cols, results.items()):
             with col, st.container(border=True):
@@ -389,9 +438,12 @@ with tab_eval:
     st.caption(f"{limit} questions · up to ~{est_calls} model calls in the worst case (typically far fewer).")
 
     if st.button("Run evaluation", type="primary"):
-        systems = {"neuroroute": engine.run, "fixed-large": FixedPipeline(settings, retriever, backend, "large").run}
+        systems = {
+            "neuroroute": NeuroRouteEngine(settings, sample_retriever, backend).run,
+            "fixed-large": FixedPipeline(settings, sample_retriever, backend, "large").run,
+        }
         if with_small:
-            systems["fixed-small"] = FixedPipeline(settings, retriever, backend, "small").run
+            systems["fixed-small"] = FixedPipeline(settings, sample_retriever, backend, "small").run
         chosen = pool[:limit]
         total = len(chosen) * len(systems)
         bar, rows = st.progress(0.0, text="Starting…"), []
