@@ -4,7 +4,7 @@
 
 NeuroRoute is a Python inference router that decides how much work an AI query needs. A straightforward calculation can go to a local calculator. A question about a document can search for supporting passages. A harder question can use a larger model, ask a verifier to review the answer, and revise within a budget.
 
-The Streamlit Playground shows the path each question took, why the router chose it, and how many model calls it made. Each run includes a confidence score, elapsed time, estimated cost, and the reason it stopped.
+The Streamlit Playground handles text questions and text-based documents. It shows the path each question took, why the router chose it, and how many model calls it made. Each run includes a confidence score, elapsed time, estimated cost, and the reason it stopped.
 
 ## Architecture
 
@@ -32,6 +32,8 @@ The estimator uses question length, reasoning and risk cues, and document releva
 
 ## Try the demo
 
+Open the Playground and select an example or upload a file under **Knowledge base**. Demo mode works without API credentials. Live provider settings are under **Model settings** in the sidebar.
+
 | In the Playground | What to look for |
 | --- | --- |
 | Keep **Answer from** on **Auto** and ask *What is 18% of 7,500?* | The local calculator returns **1,350** with **0 model calls**. The fixed large-model pipeline made **1 model call** for the same question in a Demo-mode comparison. |
@@ -45,6 +47,19 @@ To use your own files, upload TXT, Markdown, or text-based PDFs under **Knowledg
 Use **Compare with fixed pipeline** to run one question through both pathways. The fixed baseline retrieves context and uses the same model for every question. The **Evaluation** tab runs both systems on the same questions from a shared dataset of 19 development and 31 test questions. It reports accuracy, average and p95 latency, estimated cost, and model calls. You can review the automatic grades and export CSV or JSON results.
 
 Demo mode runs without an API key. It uses real routing, retrieval, and calculator logic with simulated model responses and timings. Use the Live backend to measure provider performance. The verifier can use a separate model, and its default configuration shares the large model.
+
+### Recorded live comparison
+
+Both pipelines ran on three selected test questions with the same sample knowledge base. The questions covered arithmetic (`q16`), document retrieval (`q23`), and a high-risk prompt (`q46`). The run used `gemini-3.1-flash-lite` for the small role and `gemini-3.6-flash` for the large role, verifier, and fixed baseline. The adaptive route had a two-call limit per question, and API retries were disabled. The automatic grades were checked against the answers.
+
+| Pipeline | Correct | Mean latency | Total model calls | Estimated total cost (USD) |
+| --- | ---: | ---: | ---: | ---: |
+| NeuroRoute | 3/3 | 2.74 s | 3 | $0.000594 |
+| Fixed retrieval + large model | 3/3 | 3.92 s | 3 | $0.000944 |
+
+On these three questions, NeuroRoute had **30% lower mean latency** and **37% lower estimated cost**. It used zero model calls for arithmetic, a small-model call for document retrieval, and two calls on the high-risk question, including verification. That high-risk route took **6.65 s** versus **4.85 s** for the fixed pipeline.
+
+These figures come from a single run on three selected questions from the 31-question test split. Estimated costs use token counts and the configured example prices per million input and output tokens ($0.10 and $0.40 for the small model, $0.50 and $3.00 for the large model and verifier).
 
 ## Project structure
 

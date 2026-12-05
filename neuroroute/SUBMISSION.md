@@ -1,6 +1,6 @@
 # SNH'26 Submission: NeuroRoute
 
-Copy each section into the matching field of the submission form. **Fill the `⟦…⟧` placeholders with your own real results**; do not submit invented or simulated numbers (the rules treat fabricated results as grounds for disqualification).
+Use these sections for the submission form. Fill in the remaining `⟦…⟧` disclosure based on your own work.
 
 **Track:** AI **Problem statement:** SNH-AI-02 · NeuroRoute: Self-Optimizing AI Inference Architecture
 
@@ -26,7 +26,7 @@ NeuroRoute builds a different computational pathway for every query: **Input →
 - Built-in evaluation vs fixed pipelines on a 50-question set (dev/test split, confidence intervals, manual review, CSV/JSON export)
 
 ## Technical implementation
-Python; Streamlit interface; OpenAI-compatible client (Gemini models via the Gemini API); BM25 retrieval implemented from scratch; AST-whitelist calculator; rule-based estimator; heuristic multi-signal confidence; retry/backoff and rate-limit handling; 61 automated tests (including the live HTTP path against a local fake server).
+The Python engine uses BM25 retrieval, a local calculator, and an OpenAI-compatible client for the Gemini API. The Streamlit interface supports typed questions and text extracted from TXT, Markdown, and PDFs. The project includes 71 automated tests, including live-backend tests against a local HTTP server.
 
 ## Technology stack
 Python 3, Streamlit, pandas, OpenAI Python SDK (used as an HTTP client for the Gemini OpenAI-compatible endpoint), pypdf, pytest.
@@ -35,18 +35,14 @@ Python 3, Streamlit, pandas, OpenAI Python SDK (used as an HTTP client for the G
 See the *How it works* tab and the [project README](../README.md). The estimator chooses a route, then the engine runs that route and checks confidence before it stops or escalates.
 
 ## Third-party technologies, models, datasets and tools (disclosure)
-- Models via API: ⟦small model name⟧ and ⟦large model name⟧ (Google Gemini API); verifier: ⟦same as large / other⟧
+- The live comparison used `gemini-3.1-flash-lite` for the small role and `gemini-3.6-flash` for the large role and verifier.
 - Libraries: Streamlit, pandas, openai (client), pypdf, pytest (all open source)
 - Data: knowledge base and 50-question test set are original, written for this project about a fictional company
 - AI-assisted development: ⟦name the AI coding assistant(s) you used, e.g. Claude⟧ was used to help write code; I reviewed, ran and can explain all of it
 
-## Results (fill from YOUR live run on the **test** split)
-| System | Accuracy (95% CI) | Avg latency | Total est. cost | Avg calls |
-|---|---|---|---|---|
-| NeuroRoute | ⟦ ⟧ | ⟦ ⟧ | ⟦ ⟧ | ⟦ ⟧ |
-| Fixed: RAG + large | ⟦ ⟧ | ⟦ ⟧ | ⟦ ⟧ | ⟦ ⟧ |
+## Results from a small live comparison
 
-Mention: number of questions, grading method (automatic + manual review), model names, price assumptions, and where NeuroRoute did *not* help.
+On three selected test questions, NeuroRoute and the fixed baseline each answered 3/3 correctly and made three model calls. Mean latency was 2.74 s versus 3.92 s. Estimated total cost was $0.000594 versus $0.000944. NeuroRoute spent an extra call on verification for the high-risk question, which took 6.65 s versus 4.85 s. [Questions, model settings, and pricing assumptions](../README.md#recorded-live-comparison)
 
 ## Potential impact
 Cuts spend and latency on easy traffic, spends extra compute only where risk or difficulty demands it, and makes unreliable answers visible (low-confidence flag, abstention) instead of silently wrong.
@@ -61,7 +57,7 @@ Rule-based router; lexical retrieval; confidence is a heuristic, not a calibrate
 4. (30 s) Run *High-risk*: show mandatory verification and the confidence signals.
 5. (20 s) Run *Not in docs*: show the system abstaining instead of guessing.
 6. (30 s) Evaluation tab: results versus the fixed pipeline, honestly including any weak spots.
-7. (10 s) Wrap-up: transparent, tunable, tested (61 tests).
+7. (10 s) Show the three-question live comparison and point to the 71 automated tests.
 
 ## Before you click Submit
 - [ ] Track = AI; repo is public and the README renders

@@ -28,7 +28,7 @@ st.markdown(
 .nr-hero h1 {margin-bottom: 0; letter-spacing: -0.02em;}
 .nr-hero p {opacity: .75; margin-top: .25rem;}
 .nr-banner {border-radius: 10px; padding: .6rem .9rem; margin: .5rem 0 1rem; font-size: .92rem;}
-.nr-sim {background: rgba(245,158,11,.14); border: 1px solid rgba(245,158,11,.55);}
+.nr-sim {background: rgba(99,102,241,.09); border: 1px solid rgba(99,102,241,.3);}
 .nr-live {background: rgba(16,185,129,.12); border: 1px solid rgba(16,185,129,.5);}
 .nr-answer {font-size: 1.08rem; line-height: 1.55; white-space: pre-wrap;}
 div[data-testid="stMetricValue"] {font-size: 1.5rem;}
@@ -105,80 +105,8 @@ def load_uploads(uploads) -> dict[str, str]:
 # ------------------------------------------------------------------ sidebar
 with st.sidebar:
     st.markdown("## 🧭 NeuroRoute")
-    choice = st.radio("Model backend", ["Auto", "Live (API key)", "Demo (simulated)"], help="Auto = live if API keys are set, otherwise demo.")
-    settings = load_settings({"Auto": None, "Live (API key)": "live", "Demo (simulated)": "demo"}[choice])
-    if settings.backend == "live" and not settings.live_ready:
-        missing = [role for role, spec in settings.models.items() if not spec.ready]
-        st.error(f"Live mode was selected, but API credentials are missing for: {', '.join(missing)}. This run will use Demo; no live API answer is being generated.")
-        settings = replace(settings, backend="demo")
-    openai_client_installed = find_spec("openai") is not None
-    if settings.backend == "live" and not openai_client_installed:
-        st.error("Gemini API key is configured, but the required OpenAI-compatible client is not installed. API status: NOT TESTED. In your project terminal, run `python -m pip install -r requirements.txt`, then restart the app. Demo mode is active so uploaded-document answers can still be explored.")
-        settings = replace(settings, backend="demo")
-    # Keep the UI usable if Streamlit has an older Settings class cached in memory.
-    USD_INR_RATE = getattr(settings, "usd_inr_rate", 93.0431)
-    backend = make_backend(settings)
-
-    st.caption("Models in use")
-    st.dataframe(pd.DataFrame([{"role": r, "model": s.model} for r, s in settings.models.items()]), hide_index=True)
-    st.caption(f"Estimated API costs are shown in INR at ₹{USD_INR_RATE:,.4f} per USD. Model prices are configurable estimates; set current provider prices in .env.")
-    api_signature = tuple(
-        (role, spec.model, spec.base_url, hashlib.sha256(spec.api_key.encode()).hexdigest())
-        for role, spec in settings.models.items()
-    )
-    api_signature += (("openai-client-installed", openai_client_installed),)
-    prior_test = ss.api_test if ss.api_test and ss.api_test.get("signature") == api_signature else None
-    if settings.backend == "live":
-        if not openai_client_installed:
-            st.error("Gemini API key is configured, but the required OpenAI-compatible client is not installed. API status: NOT TESTED. In your project terminal, run `python -m pip install -r requirements.txt`, then restart the app.")
-        if st.button("Test live API connection", disabled=not openai_client_installed, help="Sends a short test prompt to each model role. Your provider may charge for these tokens."):
-            results = {}
-            for role, spec in settings.models.items():
-                try:
-                    res = backend.complete(spec, [{"role": "user", "content": "Reply with the single word: ok"}], purpose="ping", timeout=30, max_tokens=128)
-                    results[role] = {"ok": True, "latency_s": res.latency_s, "response": res.text[:40]}
-                except Exception as exc:
-                    results[role] = {"ok": False, "error": str(exc)}
-            ss.api_test = {"signature": api_signature, "checked_at": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"), "results": results}
-            st.rerun()
-        if prior_test and all(result["ok"] for result in prior_test["results"].values()):
-            st.success(f"Live API connected and verified at {prior_test['checked_at']}.")
-        elif prior_test:
-            st.error(f"Live API test failed at {prior_test['checked_at']}. The API is not confirmed working.")
-        elif not openai_client_installed:
-            st.warning("The live API has not been checked because the client dependency is missing.")
-        else:
-            st.warning("API credentials are configured, but the connection has not been tested yet. Click **Test live API connection** to verify all model roles.")
-        if prior_test:
-            for role, result in prior_test["results"].items():
-                if result["ok"]:
-                    st.caption(f"{role}: connected · {result['latency_s']:.2f}s · response {result['response']!r}")
-                else:
-                    st.caption(f"{role}: failed · {result['error']}")
-    else:
-        if choice == "Demo (simulated)":
-            st.info("Demo mode was selected. Answers are simulated and no API requests are being sent.")
-        elif not settings.live_ready:
-            missing = [role for role, spec in settings.models.items() if not spec.ready]
-            st.warning(f"Demo mode is active because API credentials are missing for: {', '.join(missing)}. No API requests are being sent.")
-        elif not openai_client_installed:
-            st.warning("Demo mode is active because the live API client is not installed. No API requests are being sent.")
-        else:
-            st.info("Demo mode is active from NEUROROUTE_BACKEND configuration. No API requests are being sent.")
-
-    if settings.backend == "live":
-        st.caption("Cost estimates use placeholder model prices (see .env.example). Replace them with your provider's current prices.")
-
-    with st.expander("Routing policy (tune on the dev split)"):
-        policies = dict(settings.policies)
-        for tier in ("easy", "moderate", "hard", "high-risk"):
-            base = DEFAULT_POLICIES[tier]
-            thr = st.slider(f"{tier}: stop at confidence ≥", 0.30, 0.95, float(base.threshold), 0.01, key=f"thr_{tier}")
-            calls = st.slider(f"{tier}: max model calls", 1, 8, base.max_calls, key=f"calls_{tier}")
-            policies[tier] = replace(base, threshold=thr, max_calls=calls)
-        settings = replace(settings, policies=policies)
-
     st.markdown("### Knowledge base")
+    st.caption("Upload a file to ask questions and see the passages that support each answer.")
     uploads = st.file_uploader(
         "Add .txt / .md / .pdf", type=["txt", "md", "pdf"], accept_multiple_files=True,
         key=f"documents_{ss.upload_widget_revision}",
@@ -205,14 +133,81 @@ with st.sidebar:
         for name, text in documents.items():
             label = f"{name} (upload)" if name in retriever.sources else name
             retriever.add_document(label, text)
-    st.dataframe(
-        pd.DataFrame([{"document": name, "chunks": count} for name, count in retriever.sources.items()]),
-        hide_index=True,
-    )
+    with st.expander("Indexed sources"):
+        st.dataframe(
+            pd.DataFrame([{"document": name, "chunks": count} for name, count in retriever.sources.items()]),
+            hide_index=True,
+        )
     for name, text in documents.items():
         with st.expander(f"Preview extracted text · {name}"):
             st.caption(f"{len(text):,} characters extracted")
             st.text(text[:1200] + ("…" if len(text) > 1200 else ""))
+
+    with st.expander("Model settings"):
+        choice = st.radio(
+            "Model backend", ["Auto", "Live (API key)", "Demo (simulated)"],
+            help="Auto uses live models when the server is configured and Demo mode otherwise.",
+            on_change=clear_previous_answer,
+        )
+        settings = load_settings({"Auto": None, "Live (API key)": "live", "Demo (simulated)": "demo"}[choice])
+        if settings.backend == "live" and not settings.live_ready:
+            st.warning("Live mode needs API credentials for each model role. Demo mode is active.")
+            settings = replace(settings, backend="demo")
+        if settings.backend == "live" and find_spec("openai") is None:
+            st.warning("Install the dependencies in requirements.txt to enable Live mode. Demo mode is active.")
+            settings = replace(settings, backend="demo")
+        backend = make_backend(settings)
+        USD_INR_RATE = settings.usd_inr_rate
+
+        st.dataframe(
+            pd.DataFrame([{"role": role, "configured model": spec.model} for role, spec in settings.models.items()]),
+            hide_index=True,
+        )
+        st.caption(f"Estimated costs use configurable model prices and an exchange rate of ₹{USD_INR_RATE:,.4f} per USD.")
+        if settings.backend == "live":
+            api_signature = tuple(
+                (role, spec.model, spec.base_url, hashlib.sha256(spec.api_key.encode()).hexdigest())
+                for role, spec in settings.models.items()
+            )
+            prior_test = ss.api_test if ss.api_test and ss.api_test.get("signature") == api_signature else None
+            if st.button("Test live API connection", help="Sends one short request per model role."):
+                results = {}
+                for role, spec in settings.models.items():
+                    try:
+                        res = backend.complete(
+                            spec, [{"role": "user", "content": "Reply with the single word: ok"}],
+                            purpose="ping", timeout=30, max_tokens=128,
+                        )
+                        results[role] = {"ok": True, "latency_s": res.latency_s}
+                    except Exception as exc:
+                        results[role] = {"ok": False, "error": str(exc)}
+                ss.api_test = {
+                    "signature": api_signature,
+                    "checked_at": datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z"),
+                    "results": results,
+                }
+                st.rerun()
+            if prior_test is None:
+                st.caption("Test the live connection to confirm that all configured models respond.")
+            elif all(result["ok"] for result in prior_test["results"].values()):
+                st.success(f"Live API verified at {prior_test['checked_at']}.")
+            else:
+                st.error(f"Live API test failed at {prior_test['checked_at']}.")
+            if prior_test:
+                for role, result in prior_test["results"].items():
+                    if result["ok"]:
+                        st.caption(f"{role}: connected · {result['latency_s']:.2f}s")
+                    else:
+                        st.caption(f"{role}: {result['error']}")
+
+    with st.expander("Routing policy (tune on the dev split)"):
+        policies = dict(settings.policies)
+        for tier in ("easy", "moderate", "hard", "high-risk"):
+            base = DEFAULT_POLICIES[tier]
+            thr = st.slider(f"{tier}: stop at confidence ≥", 0.30, 0.95, float(base.threshold), 0.01, key=f"thr_{tier}")
+            calls = st.slider(f"{tier}: max model calls", 1, 8, base.max_calls, key=f"calls_{tier}")
+            policies[tier] = replace(base, threshold=thr, max_calls=calls)
+        settings = replace(settings, policies=policies)
 
 document_only = scope != "Auto"
 engine = NeuroRouteEngine(settings, retriever, backend)
@@ -224,7 +219,7 @@ def inr_cost(cost_usd: float, digits: int = 4) -> str:
 # ------------------------------------------------------------------ header
 st.markdown(
     '<div class="nr-hero"><h1>NeuroRoute</h1>'
-    "<p>Every query designs its own computational pathway: model, retrieval, tools, verification, budget, and when to stop.</p></div>",
+    "<p>Ask a question and see how NeuroRoute chooses a model, searches for evidence, or uses a tool.</p></div>",
     unsafe_allow_html=True,
 )
 
@@ -232,15 +227,13 @@ st.markdown(
 def mode_banner() -> None:
     if backend.simulated:
         st.markdown(
-            '<div class="nr-banner nr-sim"><b>Demo mode: simulated models.</b> Routing logic, retrieval, calculator and UI are real, '
-            "but answers, latency and cost come from a scripted stand-in. <b>Do not report these numbers as model results.</b> "
-            "Add an API key for real runs.</div>",
+            '<div class="nr-banner nr-sim"><b>Demo mode · No key required</b><br>'
+            "Try real routing, document search, and the calculator. Model responses and performance estimates are simulated.</div>",
             unsafe_allow_html=True,
         )
     else:
         st.markdown(
-            f'<div class="nr-banner nr-live"><b>Live mode selected</b> · small = {settings.models["small"].model} · '
-            f'large = {settings.models["large"].model} · verifier = {settings.models["verifier"].model} · check API test status in the sidebar</div>',
+            '<div class="nr-banner nr-live"><b>Live mode</b> · Model requests go to the configured provider.</div>',
             unsafe_allow_html=True,
         )
 
@@ -253,18 +246,15 @@ def used_large(trace: dict) -> bool:
 
 
 def render_trace(t: dict) -> None:
-    model_steps = [step for step in t.get("steps", []) if step.get("kind") in ("generate", "revise", "verify")]
-    successful_calls = sum(bool(step.get("ok")) for step in model_steps)
-    if t.get("simulated"):
-        st.warning("This answer used the simulated Demo backend. The live API was not called.")
-    elif successful_calls:
-        st.success(f"Live API returned responses for {successful_calls} of {len(model_steps)} model call(s).")
-        if successful_calls < len(model_steps):
-            st.warning("At least one live API call failed; see the execution trace for details.")
-    elif model_steps:
-        st.error("The live API did not return a usable response. See the execution trace for the error.")
-    else:
-        st.info("No model API call was needed for this answer; it was handled by a local tool or route.")
+    if not t.get("simulated"):
+        model_steps = [step for step in t["steps"] if step["kind"] in ("generate", "revise", "verify")]
+        successful_calls = sum(bool(step.get("ok")) for step in model_steps)
+        if successful_calls:
+            st.caption(f"Live API returned responses for {successful_calls} of {len(model_steps)} model calls.")
+            if successful_calls < len(model_steps):
+                st.warning("Some live model calls failed. Open the execution trace for details.")
+        elif model_steps:
+            st.error("The live API did not return a usable response. See the execution trace for details.")
 
     with st.container(border=True):
         st.markdown(status_badge(t["status"]), unsafe_allow_html=True)
@@ -344,7 +334,7 @@ with tab_play:
     if document_only:
         st.caption(f"Answering from {scope.lower()}. Ask a question about a file or try ‘Summarize this document.’")
     else:
-        st.caption("Try an example or type your own question.")
+        st.caption("Start with **Calculation** or **From documents**, then check the route and sources below the answer.")
     items = list(EXAMPLES.items())
     for row in (items[:4], items[4:]):
         for col, (label, text) in zip(st.columns(4), row):
@@ -427,6 +417,7 @@ with tab_compare:
 # ------------------------------------------------------------------ evaluation
 with tab_eval:
     st.caption("Same questions through NeuroRoute and the fixed baselines. Tune thresholds on **dev**, then report **test**.")
+    st.markdown("[See the recorded live comparison](https://github.com/Deepak4053/Spectov_hackathon_NeuroRoute#recorded-live-comparison)")
     all_q = load_questions()
     e1, e2, e3, e4 = st.columns(4)
     split = e1.selectbox("Question split", ["test", "dev", "all"])
@@ -526,6 +517,7 @@ with tab_eval:
 # ------------------------------------------------------------------ how it works
 with tab_how:
     st.markdown("### Architecture")
+    st.caption("The router handles typed questions and text extracted from TXT, Markdown, and PDF files.")
     st.graphviz_chart(ARCHITECTURE_DOT)
     st.markdown(
         "**Flow:** Input → Complexity/Risk Estimator → Route plan → Execution → Confidence check → *escalate or stop*. "
